@@ -124,6 +124,18 @@ main:create_app --call
 
 The production compose setup should use the code baked into the image. It should not bind-mount the project over `/rest_api`, because doing so can hide the image's build-time `.venv`.
 
+ZIP safety limits are application-level operator settings. Values are positive decimal integers; byte limits use bytes and the decoded-character limit uses Unicode code points. They cannot be set by pipeline or preprocessing configuration:
+
+```text
+ZIP_MAX_ARCHIVE_BYTES=52428800
+ZIP_MAX_ENTRY_BYTES=10485760
+ZIP_MAX_ENTRIES=1000
+ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES=104857600
+ZIP_MAX_TOTAL_DECODED_CHARACTERS=50000000
+```
+
+`ZIP_MAX_ENTRY_BYTES` must not exceed `ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES`. The archive setting is also the request-stream cap, so staging and durable publication enforce the same limit.
+
 The local development compose file may bind-mount the source tree for iterative work.
 
 Typical API URL in Docker setups:
@@ -131,6 +143,8 @@ Typical API URL in Docker setups:
 ```text
 http://localhost:9007
 ```
+
+The current deployment/network boundary is only an operational assumption about who can reach this service. It is not application-level authentication. ZIP ingestion does not accept or persist request ownership fields; authorization for future upload retrieval or deletion remains deferred and no such endpoints are exposed here.
 
 ### Providing extra localized prompt profiles in Docker
 

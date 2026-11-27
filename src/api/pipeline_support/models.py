@@ -44,6 +44,7 @@ class PreparedPipeline:
 
     processes_threading: list[tuple[BaseUtil, object, str]]
     last_step: str
+    upload_references: list[dict]
 
 
 def default_query_params() -> pipeline_query_params:

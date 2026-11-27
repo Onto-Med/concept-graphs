@@ -11,12 +11,20 @@ from flask import jsonify, request
 from src.api.pipeline_support.document_server import load_data_from_document_server
 from src.api.pipeline_support.execution import pipeline_response, start_pipeline_thread
 from src.api.pipeline_support.models import PipelineRouteContext, default_query_params
-from src.api.pipeline_support.request_data import parse_pipeline_request
-from src.api.pipeline_support.steps import prepare_pipeline_processes
+from src.api.pipeline_support.request_data import (
+    cleanup_staged_request_files,
+    find_forbidden_ownership_fields,
+    parse_pipeline_request,
+)
+from src.api.pipeline_support.steps import (
+    UploadConflictError,
+    prepare_pipeline_processes,
+)
 from src.api.pipeline_support.vectorstore import normalize_vector_store_config
 from src.api.request_parsing import parse_pipeline_config_json, pipeline_json_config
 from src.api.responses import HTTPResponses
 from src.api.services.pipeline_params import get_pipeline_query_params
+from src.api.services.upload_storage import UploadValidationError
 
 
 def run_complete_pipeline(app, processes, pipeline, storage):
@@ -25,10 +33,23 @@ def run_complete_pipeline(app, processes, pipeline, storage):
         app=app, processes=processes, pipeline=pipeline, storage=storage
     )
     query_params = default_query_params()
+    request_data = None
     try:
         content_type_json = request.headers.get("Content-Type") == "application/json"
         config_object_json: pipeline_json_config | None = None
         if content_type_json:
+            forbidden_fields = find_forbidden_ownership_fields(request.json)
+            if forbidden_fields:
+                return (
+                    jsonify(
+                        name=query_params.process_name,
+                        error=(
+                            "ZIP ownership fields are not accepted: "
+                            + ", ".join(sorted(forbidden_fields))
+                        ),
+                    ),
+                    int(HTTPResponses.BAD_REQUEST),
+                )
             config_object_json = parse_pipeline_config_json(request.json)
 
         query_params = get_pipeline_query_params(
@@ -64,7 +85,22 @@ def run_complete_pipeline(app, processes, pipeline, storage):
         pipeline_thread = start_pipeline_thread(
             app_context, query_params, prepared_pipeline
         )
-        return pipeline_response(app_context, query_params, pipeline_thread)
+        return pipeline_response(
+            app_context,
+            query_params,
+            pipeline_thread,
+            prepared_pipeline.upload_references,
+        )
+    except UploadValidationError as e:
+        return (
+            jsonify(name=query_params.process_name, error=str(e)),
+            int(HTTPResponses.BAD_REQUEST),
+        )
+    except UploadConflictError as e:
+        return (
+            jsonify(name=query_params.process_name, error=str(e)),
+            int(HTTPResponses.CONFLICT),
+        )
     except Exception as e:
         app_context.app.logger.exception(
             "Unhandled error while starting pipeline '%s'.", query_params.process_name
@@ -76,3 +112,5 @@ def run_complete_pipeline(app, processes, pipeline, storage):
             ),
             int(HTTPResponses.INTERNAL_SERVER_ERROR),
         )
+    finally:
+        cleanup_staged_request_files(request_data)

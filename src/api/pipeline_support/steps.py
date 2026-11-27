@@ -5,6 +5,7 @@ import pathlib
 
 from src.api.pipeline_support.models import PipelineRequestData, PreparedPipeline
 from src.api.services.configuration import read_config
+from src.api.services.upload_storage import UploadLimits
 from src.core import (
     cluster_functions,
     data_functions,
@@ -24,6 +25,10 @@ from src.pipeline.steps.embedding_util import PhraseEmbeddingUtil
 from src.pipeline.steps.graph_creation_util import GraphCreationUtil
 from src.pipeline.steps.integration_util import ConceptGraphIntegrationUtil
 from src.pipeline.steps.preprocessing_util import PreprocessingUtil
+
+
+class UploadConflictError(ValueError):
+    """Raised when a new archive would be ignored in favor of cached data."""
 
 
 def pipeline_process_definitions(vector_store_config: dict | None, request_data):
@@ -115,6 +120,8 @@ def configure_process_step(
     )
 
     if step_name == StepsName.DATA:
+        process_obj.upload_storage_dir = app_context.storage.upload_storage_dir
+        process_obj.upload_limits = UploadLimits.from_config(app_context.app.config)
         process_obj.read_labels(
             request_data.labels
             if request_data.label_getter is None
@@ -149,7 +156,26 @@ def prepare_pipeline_processes(
     vector_store_config: dict | None,
 ) -> PreparedPipeline:
     """Create and configure pipeline processors that still need to run."""
+    process_definitions = pipeline_process_definitions(
+        vector_store_config, request_data
+    )
+    if (
+        request_data.data_upload
+        and query_params.skip_present
+        and not is_omitted_step(query_params, StepsName.DATA)
+    ):
+        _, processor_cls, _, _ = process_definitions[0]
+        data_process: BaseUtil = processor_cls(
+            app=app_context.app, file_storage=app_context.storage.file_storage_dir
+        )
+        if data_process.has_process(query_params.process_name):
+            raise UploadConflictError(
+                "A new ZIP cannot be submitted while existing preprocessing "
+                "would be reused; explicitly disable skip_present to replace it"
+            )
+
     processes_threading = []
+    upload_references = []
     app_context.pipeline.active_objects[query_params.process_name] = {
         key: None for key in StepsName.ALL
     }
@@ -158,9 +184,7 @@ def prepare_pipeline_processes(
         StepsName.INTEGRATION if vector_store_config is not None else StepsName.GRAPH
     )
 
-    for step_name, processor_cls, config, factory in pipeline_process_definitions(
-        vector_store_config, request_data
-    ):
+    for step_name, processor_cls, config, factory in process_definitions:
         process_obj: BaseUtil = processor_cls(
             app=app_context.app, file_storage=app_context.storage.file_storage_dir
         )
@@ -207,10 +231,19 @@ def prepare_pipeline_processes(
             request_data,
             vector_store_config,
         )
+        if step_name == StepsName.DATA and request_data.data_upload:
+            upload_references = [
+                dict(document["uploadReference"])
+                for document in (process_obj.data or [])
+                if isinstance(document, dict)
+                and isinstance(document.get("uploadReference"), dict)
+            ]
         processes_threading.append((process_obj, factory, step_name))
 
     return PreparedPipeline(
-        processes_threading=processes_threading, last_step=last_step
+        processes_threading=processes_threading,
+        last_step=last_step,
+        upload_references=upload_references,
     )
 
 

@@ -215,7 +215,43 @@ paths:
                   description: Graph config file (optional)
       responses:
         '200':
-          description: Pipeline started
+          description: Pipeline completed with statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  uploadReferences:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/UploadReference'
+                required:
+                - name
+                - uploadReferences
+                additionalProperties: true
+        '202':
+          description: Pipeline accepted and durable ZIP references returned
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  status:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Status'
+                  uploadReferences:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/UploadReference'
+                required:
+                - name
+                - status
+                - uploadReferences
       tags:
       - Pipeline
       operationId: startPipeline
@@ -652,6 +688,16 @@ paths:
           description: Unexpected deletion error.
 components:
   schemas:
+    UploadReference:
+      type: object
+      properties:
+        uploadId:
+          type: string
+        documentId:
+          type: string
+      required:
+      - uploadId
+      - documentId
     Status:
       type: object
       properties:

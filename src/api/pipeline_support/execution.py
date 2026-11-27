@@ -34,7 +34,12 @@ def start_pipeline_thread(app_context, query_params, prepared_pipeline):
     return pipeline_thread
 
 
-def pipeline_response(app_context, query_params, pipeline_thread: StoppableThread):
+def pipeline_response(
+    app_context,
+    query_params,
+    pipeline_thread: StoppableThread,
+    upload_references: list[dict],
+):
     """Build the HTTP response for a started or completed pipeline."""
     if query_params.return_statistics:
         pipeline_thread.join()
@@ -44,7 +49,11 @@ def pipeline_response(app_context, query_params, pipeline_thread: StoppableThrea
             path=app_context.storage.file_storage_dir,
         )
         return (
-            jsonify(name=query_params.process_name, **graph_stats),
+            jsonify(
+                name=query_params.process_name,
+                uploadReferences=upload_references,
+                **graph_stats,
+            ),
             (
                 int(HTTPResponses.OK)
                 if "error" not in graph_stats
@@ -55,6 +64,7 @@ def pipeline_response(app_context, query_params, pipeline_thread: StoppableThrea
     return (
         jsonify(
             name=query_params.process_name,
+            uploadReferences=upload_references,
             status=app_context.processes.running.get(
                 query_params.process_name, {"status": []}
             ).get("status"),

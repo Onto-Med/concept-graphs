@@ -4,8 +4,15 @@ services:
     restart: unless-stopped
     ports:
       - 9007:9007
+    environment:
+      ZIP_MAX_ARCHIVE_BYTES: 52428800
+      ZIP_MAX_ENTRY_BYTES: 10485760
+      ZIP_MAX_ENTRIES: 1000
+      ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES: 104857600
+      ZIP_MAX_TOTAL_DECODED_CHARACTERS: 50000000
     volumes:
       - results:/rest_api/tmp
+      - durable_uploads:/rest_api/uploads
       - venv:/rest_api/.venv
       - cache:/root/.cache
     networks:
@@ -13,6 +20,7 @@ services:
 
 volumes:
   results:
+  durable_uploads:
   venv:
   cache:
 
