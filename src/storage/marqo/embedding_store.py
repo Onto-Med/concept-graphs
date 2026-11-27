@@ -8,6 +8,7 @@ import numpy as np
 from marqo.errors import MarqoError, MarqoWebError
 
 from src.common.config_loading import ConfigLoadMethods
+from src.core.documents import document_identity
 from src.core.metrics import harmonic_mean
 from src.storage.interfaces import EmbeddingStore
 
@@ -372,19 +373,16 @@ class MarqoEmbeddingStore(EmbeddingStore):
         existing_documents: list[dict], new_documents: Iterable[dict]
     ) -> list[dict]:
         merged_documents = [dict(document) for document in existing_documents]
-        documents_by_id = {
-            document.get("id"): document
-            for document in merged_documents
-            if document.get("id") is not None
+        documents_by_identity = {
+            document_identity(document): document for document in merged_documents
         }
         for new_document in new_documents:
-            document_id = new_document.get("id")
-            if document_id is None or document_id not in documents_by_id:
+            identity = document_identity(new_document)
+            if identity not in documents_by_identity:
                 merged_documents.append(dict(new_document))
-                if document_id is not None:
-                    documents_by_id[document_id] = merged_documents[-1]
+                documents_by_identity[identity] = merged_documents[-1]
                 continue
-            existing_offsets = documents_by_id[document_id].setdefault("offsets", [])
+            existing_offsets = documents_by_identity[identity].setdefault("offsets", [])
             for offset in new_document.get("offsets", []):
                 if offset not in existing_offsets:
                     existing_offsets.append(offset)

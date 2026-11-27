@@ -144,7 +144,9 @@ class GraphCreator:
             ].copy()
             for doc in _rem_docs:
                 for _offset in doc.get("offsets", []).copy():
-                    add_offset_to_documents_dicts_by_id(_add_docs, doc["id"], _offset)
+                    add_offset_to_documents_dicts_by_id(
+                        _add_docs, doc["id"], _offset, doc
+                    )
             return_list.append(_add_docs)
         return return_list
 

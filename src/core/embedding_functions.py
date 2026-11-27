@@ -77,6 +77,20 @@ class SentenceEmbeddingsFactory:
         return _embeddings_obj
 
     @staticmethod
+    def _vector_store_documents(vector_store, embeddings, chunk_sets):
+        return [
+            vector_store._doc_representation(
+                did=index,
+                vec=embedding,
+                cont=chunk_set["text"],
+                metadata={"documents": chunk_set.get("doc", [])},
+            )
+            for index, (embedding, chunk_set) in enumerate(
+                zip(embeddings, chunk_sets)
+            )
+        ]
+
+    @staticmethod
     def create(
         data_obj: DataProcessingFactory.DataProcessing,
         cache_path: pathlib.Path,
@@ -152,9 +166,13 @@ class SentenceEmbeddingsFactory:
                 vector_dim=_sent_emb.embedding_dim,
                 additional_index_settings=_vector_store_kwargs,
             )
+            embedding_documents = SentenceEmbeddingsFactory._vector_store_documents(
+                vector_store,
+                _sent_emb.sentence_embeddings,
+                data_obj.data_chunk_sets,
+            )
             _added_embeddings = vector_store.store_embeddings(
-                embeddings=_sent_emb.sentence_embeddings,
-                embeddings_repr=[dcs["text"] for dcs in data_obj.data_chunk_sets],
+                embeddings=embedding_documents
             ).get("added", set())
             save_pickle(
                 {

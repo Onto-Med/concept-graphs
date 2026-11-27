@@ -33,7 +33,10 @@ def _populate_chunk_set_dict_with_doc(
     dict2populate: dict, text: str, offset: tuple[int, int], noun_chunk_dict: dict
 ):
     add_offset_to_documents_dicts_by_id(
-        dict2populate[text]["doc"], noun_chunk_dict["doc_id"], offset
+        dict2populate[text]["doc"],
+        noun_chunk_dict["doc_id"],
+        offset,
+        noun_chunk_dict,
     )
     dict2populate[text]["count"] += 1
 
@@ -391,6 +394,8 @@ class DataProcessingFactory:
                             "doc_index": doc._.doc_index,
                             "doc_name": doc._.doc_name,
                             "doc_topic": doc._.doc_topic,
+                            "reference": doc._.reference,
+                            "uploadReference": doc._.upload_reference,
                             "negated": _negated,
                             "offset": (
                                 ch.start_char + _offset_in_doc,
@@ -592,6 +597,8 @@ class DataProcessingFactory:
                                     "doc_name": d.get("name", "no_name"),
                                     "doc_topic": _label,
                                     "offset_in_doc": _offset,
+                                    "reference": d.get("reference"),
+                                    "uploadReference": d.get("uploadReference"),
                                 },
                             )
                         )
@@ -649,7 +656,25 @@ class DataProcessingFactory:
                     else:
                         _csdt[_text] = (
                             {
-                                "doc": [{"id": ch["doc_id"], "offsets": [_offset]}],
+                                "doc": [
+                                    {
+                                        **{
+                                            "id": ch["doc_id"],
+                                            "doc_index": ch["doc_index"],
+                                            "offsets": [_offset],
+                                        },
+                                        **(
+                                            {"reference": ch["reference"]}
+                                            if ch.get("reference") is not None
+                                            else {}
+                                        ),
+                                        **(
+                                            {"uploadReference": ch["uploadReference"]}
+                                            if ch.get("uploadReference") is not None
+                                            else {}
+                                        ),
+                                    }
+                                ],
                                 "count": 1,
                             }
                             if not (_negated_chunk and omit_negated_chunks)
@@ -756,6 +781,8 @@ class DataProcessingFactory:
                     _doc._.doc_name = _ctx.get("doc_name", None)
                     _doc._.doc_topic = _ctx.get("doc_topic", None)
                     _doc._.offset_in_doc = _ctx.get("offset_in_doc", None)
+                    _doc._.reference = _ctx.get("reference", None)
+                    _doc._.upload_reference = _ctx.get("uploadReference", None)
                     if _pipe_trf_type:
                         _doc._.trf_data = (
                             None  # clears cache and saves ram when using trf_pipelines

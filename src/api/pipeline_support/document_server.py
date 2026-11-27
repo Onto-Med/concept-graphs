@@ -36,6 +36,7 @@ def load_data_from_document_server(
         index=ds_base_config["index"],
         size=int(ds_base_config["size"]),
         other_id=ds_base_config["other_id"],
+        data_source_id=ds_base_config.get("dataSourceId"),
     )
     request_data.replace_keys = ds_base_config.get("replace_keys", {"text": "content"})
     request_data.label_getter = ds_base_config.get("label_key", None)

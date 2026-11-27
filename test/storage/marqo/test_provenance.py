@@ -39,6 +39,48 @@ class FakeEmbeddingStore:
         return True
 
 
+class FakeGraphAssociatedIndex:
+    def __init__(self):
+        self.updated_documents = []
+
+    def update_documents(self, documents, client_batch_size=None):
+        self.updated_documents.extend(documents)
+
+    @staticmethod
+    def get_documents(document_ids):
+        return {
+            "results": [
+                {"_id": document_id, "graph_cluster": ["existing-cluster"]}
+                for document_id in document_ids
+            ]
+        }
+
+
+class FakeGraphAssociatedEmbeddingStore(FakeEmbeddingStore):
+    store_size = 1
+
+    def __init__(self):
+        super().__init__()
+        self.index = FakeGraphAssociatedIndex()
+
+    @property
+    def marqo_index(self):
+        return self.index
+
+    def store_embeddings(self, embeddings, check_for_same=False):
+        self.stored_embeddings = list(embeddings)
+        return {
+            "added": ["1"],
+            "retained": ["existing-phrase"],
+            "added_idx": [0],
+            "retained_idx": [1],
+        }
+
+    @staticmethod
+    def best_hits_for_field(embedding, field, delete_if_not_similar=False):
+        return [("new-cluster", 1.0)]
+
+
 class FakeMarqoIndex:
     def __init__(self):
         self.documents = {
@@ -130,6 +172,80 @@ def test_document_store_adds_provenance_to_retained_duplicate_embeddings():
     assert result["with_graph"] == {"added": [], "incorporated": []}
 
 
+def test_document_store_full_add_preserves_document_metadata_for_graph_paths():
+    document_level_variants = (
+        {
+            "reference": {
+                "dataSourceId": "clinical",
+                "index": "reports-1",
+                "documentId": "es-1",
+            }
+        },
+        {"uploadReference": {"uploadId": "upload-1", "documentId": "entry-1"}},
+    )
+    for document_level_info in document_level_variants:
+        fake_store = FakeGraphAssociatedEmbeddingStore()
+        document_store = MarqoDocumentStore(fake_store)
+        document = MarqoDocument(
+            phrases=["new phrase", "retained phrase"],
+            embeddings=[np.array([0.1, 0.2]), np.array([0.3, 0.4])],
+            doc_id="display",
+        )
+        additional_info = {
+            "offsets": [[[1, 3]], [[5, 8]]],
+            "text": ["new phrase", "retained phrase"],
+            "doc_index": 7,
+            **document_level_info,
+        }
+
+        result = document_store.add_document((document, additional_info), as_tuple=True)
+
+        newly_stored_document = fake_store.stored_embeddings[0]["documents"][0]
+        assert newly_stored_document["doc_index"] == 7
+        assert isinstance(newly_stored_document["doc_index"], int)
+        assert newly_stored_document == {
+            "id": "display",
+            "offsets": [[1, 3]],
+            "doc_index": 7,
+            **document_level_info,
+        }
+
+        added_info = result["with_graph"]["added"]["additional_info"]
+        retained_info = result["with_graph"]["incorporated"]["additional_info"]
+        assert added_info == [
+            {
+                "offsets": [[1, 3]],
+                "text": "new phrase",
+                "doc_index": 7,
+                **document_level_info,
+            }
+        ]
+        assert retained_info == [
+            {
+                "offsets": [[5, 8]],
+                "text": "retained phrase",
+                "doc_index": 7,
+                **document_level_info,
+            }
+        ]
+        assert fake_store.index.updated_documents == [
+            {"_id": "1", "graph_cluster": ["new-cluster"]}
+        ]
+        assert fake_store.provenance_updates == [
+            (
+                "existing-phrase",
+                [
+                    {
+                        "id": "display",
+                        "offsets": [[5, 8]],
+                        "doc_index": 7,
+                        **document_level_info,
+                    }
+                ],
+            )
+        ]
+
+
 def test_embedding_store_merges_document_provenance_without_duplicate_offsets():
     merged = MarqoEmbeddingStore._merge_document_provenance(
         [{"id": "doc-a", "offsets": [[1, 2]]}],
@@ -142,6 +258,58 @@ def test_embedding_store_merges_document_provenance_without_duplicate_offsets():
     assert merged == [
         {"id": "doc-a", "offsets": [[1, 2], [3, 4]]},
         {"id": "doc-b", "offsets": [[5, 6]]},
+    ]
+
+
+def test_embedding_store_merges_by_complete_reference_not_display_id():
+    reference_a = {
+        "dataSourceId": "clinical",
+        "index": "reports-1",
+        "documentId": "es-1",
+    }
+    reference_b = {**reference_a, "index": "reports-2"}
+    merged = MarqoEmbeddingStore._merge_document_provenance(
+        [{"id": "same", "reference": reference_a, "offsets": [[1, 2]]}],
+        [
+            {"id": "same", "reference": reference_b, "offsets": [[3, 4]]},
+            {"id": "different", "reference": reference_a, "offsets": [[5, 6]]},
+        ],
+    )
+
+    assert len(merged) == 2
+    assert merged[0]["offsets"] == [[1, 2], [5, 6]]
+    assert merged[1]["reference"] == reference_b
+
+
+def test_document_store_preserves_upload_reference_in_local_marqo_representation():
+    fake_store = FakeEmbeddingStore()
+    document_store = MarqoDocumentStore(fake_store)
+    document = MarqoDocument(
+        phrases=["heart failure"],
+        embeddings=[np.array([0.1, 0.2])],
+        doc_id="display",
+    )
+    upload_reference = {"uploadId": "upload-1", "documentId": "entry-1"}
+
+    embedding_documents = document_store._embedding_documents(
+        (
+            document,
+            {
+                "offsets": [[[5, 18]]],
+                "uploadReference": upload_reference,
+                "doc_index": 3,
+            },
+        ),
+        as_tuple=True,
+    )
+
+    assert embedding_documents[0]["documents"] == [
+        {
+            "id": "display",
+            "offsets": [[5, 18]],
+            "uploadReference": upload_reference,
+            "doc_index": 3,
+        }
     ]
 
 
