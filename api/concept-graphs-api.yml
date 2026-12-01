@@ -180,11 +180,18 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PipelineConfiguration'
+              $ref: '#/components/schemas/PipelineStartConfiguration'
           multipart/form-data:
             schema:
               type: object
+              required:
+              - input
               properties:
+                input:
+                  oneOf:
+                  - $ref: '#/components/schemas/ServerInputBinding'
+                  - $ref: '#/components/schemas/FreshZipInput'
+                  description: Strict JSON input selector; this part must use application/json.
                 data:
                   type: string
                   format: binary
@@ -213,6 +220,22 @@ paths:
                   type: string
                   format: binary
                   description: Graph config file (optional)
+              oneOf:
+              - required: [input, document_server_config]
+                properties:
+                  input:
+                    $ref: '#/components/schemas/ServerInputBinding'
+                not:
+                  required: [data]
+              - required: [input, data]
+                properties:
+                  input:
+                    $ref: '#/components/schemas/FreshZipInput'
+                not:
+                  required: [document_server_config]
+            encoding:
+              input:
+                contentType: application/json
       responses:
         '200':
           description: Pipeline completed with statistics
@@ -275,7 +298,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PipelineConfiguration'
+                $ref: '#/components/schemas/StoredPipelineConfiguration'
       tags:
       - Pipeline
       operationId: getPipelineConfiguration
@@ -1023,9 +1046,74 @@ components:
       required:
       - language
       - documents
+    ServerInputBinding:
+      type: object
+      additionalProperties: false
+      required: [kind, dataSourceId, index]
+      properties:
+        kind:
+          type: string
+          enum: [server]
+        dataSourceId:
+          type: string
+          minLength: 1
+          pattern: '\S'
+          description: Must exactly match document_server.dataSourceId when duplicated.
+        index:
+          type: string
+          minLength: 1
+          pattern: '\S'
+          description: Must exactly match document_server.index when duplicated.
+    FreshZipInput:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [zip]
+    StoredZipInputBinding:
+      type: object
+      additionalProperties: false
+      required: [kind, uploadId]
+      properties:
+        kind:
+          type: string
+          enum: [zip]
+        uploadId:
+          type: string
+          minLength: 1
+    PipelineStartConfiguration:
+      allOf:
+      - $ref: '#/components/schemas/PipelineConfiguration'
+      - type: object
+        required: [input]
+        properties:
+          input:
+            $ref: '#/components/schemas/ServerInputBinding'
+    StoredPipelineConfiguration:
+      type: object
+      additionalProperties: false
+      required: [name, language, input, config]
+      properties:
+        name:
+          type: string
+        language:
+          type: string
+        input:
+          oneOf:
+          - $ref: '#/components/schemas/ServerInputBinding'
+          - $ref: '#/components/schemas/StoredZipInputBinding'
+        config:
+          type: object
     PipelineConfiguration:
       type: object
       properties:
+        input:
+          description: Reserved pipeline input binding. JSON starts accept server bindings only; stored responses may contain a generated ZIP uploadId.
+          oneOf:
+          - $ref: '#/components/schemas/ServerInputBinding'
+          - $ref: '#/components/schemas/StoredZipInputBinding'
         config:
           type: object
           properties:
@@ -1220,9 +1308,13 @@ components:
         document_server:
           type: object
           properties:
+            dataSourceId:
+              type: string
+              description: Must exactly match input.dataSourceId when duplicated.
             index:
               type: string
               example: documents
+              description: Must exactly match input.index when duplicated.
             label_key:
               type: string
               example: label

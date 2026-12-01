@@ -242,6 +242,10 @@ class UploadStorage:
                 for info in file_infos
                 if Path(info.filename).suffix.lstrip(".") == extension.lstrip(".")
             ]
+            if not members:
+                raise UploadValidationError(
+                    "ZIP contains no supported document members"
+                )
             if (
                 sum(info.file_size for info in file_infos)
                 > limits.max_total_uncompressed_bytes

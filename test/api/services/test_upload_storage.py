@@ -274,6 +274,21 @@ def test_bom_is_preserved_and_bom_stripping_codec_is_rejected(tmp_path):
     assert _published(tmp_path / "rejected") == []
 
 
+def test_archive_without_supported_members_is_rejected_before_publication(tmp_path):
+    source = _archive(tmp_path / "unsupported.zip", [("report.bin", b"data")])
+
+    with pytest.raises(UploadValidationError, match="no supported document members"):
+        UploadStorage(tmp_path / "durable").publish(
+            source,
+            process_name="proc",
+            limits=UploadLimits(),
+        )
+
+    assert _published(tmp_path / "durable") == []
+    staging = tmp_path / "durable" / ".staging"
+    assert not staging.exists() or list(staging.iterdir()) == []
+
+
 def test_duplicate_member_names_are_rejected_without_partial_publication(tmp_path):
     archive_path = tmp_path / "duplicate"
     with zipfile.ZipFile(archive_path, "w") as archive:
@@ -298,9 +313,9 @@ def test_duplicate_member_names_are_rejected_without_partial_publication(tmp_pat
         (UploadLimits(max_entries=1), [("a.txt", "a"), ("b.txt", "b")], "entries"),
         (
             UploadLimits(
-                max_entry_bytes=3, max_total_uncompressed_bytes=3
+                max_entry_bytes=2, max_total_uncompressed_bytes=3
             ),
-            [("a.txt", "text")],
+            [("a.txt", "ab"), ("b.txt", "cd")],
             "uncompressed",
         ),
         (

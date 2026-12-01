@@ -1,5 +1,6 @@
 """Request parsing and temporary upload handling for the pipeline route."""
 
+import json
 import pathlib
 import uuid
 
@@ -10,6 +11,7 @@ from werkzeug.datastructures import FileStorage
 from src.api.pipeline_support.models import DEFAULT_VECTOR_STORE, PipelineRequestData
 from src.api.request_parsing import pipeline_json_config
 from src.api.responses import HTTPResponses
+from src.api.services.input_binding import InputBindingError, validate_input_binding
 from src.api.services.upload_storage import UploadLimits
 from src.pipeline.status import StepsName, pipeline_query_params
 
@@ -83,24 +85,64 @@ def temporary_upload_path(
         raise
 
 
+def _error_response(process_name: str, message: str):
+    return jsonify(name=process_name, error=message), int(HTTPResponses.BAD_REQUEST)
+
+
+def _apply_server_binding(document_server, binding: dict) -> dict:
+    if not isinstance(document_server, dict):
+        raise InputBindingError("document_server must be an object")
+    result = document_server.copy()
+    for field in ("dataSourceId", "index"):
+        if field in result and result[field] != binding[field]:
+            raise InputBindingError(
+                f"document_server.{field} must exactly match input.{field}"
+            )
+        result[field] = binding[field]
+    return result
+
+
+def _parse_multipart_input() -> dict:
+    parts = request.files.getlist("input")
+    if request.form.getlist("input") or len(parts) != 1:
+        raise InputBindingError(
+            "multipart requests require exactly one input application/json part"
+        )
+    part = parts[0]
+    if not isinstance(part, FileStorage) or part.mimetype != "application/json":
+        raise InputBindingError("multipart input part must use application/json")
+    try:
+        value = json.load(part.stream)
+    except (UnicodeError, json.JSONDecodeError, TypeError) as exc:
+        raise InputBindingError("multipart input part is not valid JSON") from exc
+    finally:
+        part.stream.seek(0)
+    return validate_input_binding(value)
+
+
 def parse_json_pipeline_request(
     config_object_json: pipeline_json_config,
     query_params: pipeline_query_params,
 ):
     """Build pipeline request data from an application/json request body."""
-    document_server = config_object_json.document_server
-    if document_server is None:
-        return None, (
-            jsonify(
-                name=(
-                    config_object_json.name
-                    if config_object_json.name is not None
-                    else query_params.process_name
-                ),
-                error="No configuration entry for documents on a server provided.",
-            ),
-            int(HTTPResponses.BAD_REQUEST),
+    process_name = (
+        config_object_json.name
+        if config_object_json.name is not None
+        else query_params.process_name
+    )
+    try:
+        binding = validate_input_binding(
+            config_object_json.input, request_kind="json"
         )
+        if config_object_json.document_server is None:
+            raise InputBindingError(
+                "Server input requires a document_server configuration"
+            )
+        document_server = _apply_server_binding(
+            config_object_json.document_server, binding
+        )
+    except InputBindingError as exc:
+        return None, _error_response(process_name, str(exc))
 
     return (
         PipelineRequestData(
@@ -116,6 +158,7 @@ def parse_json_pipeline_request(
             embedding_config=config_object_json.embedding,
             clustering_config=config_object_json.clustering,
             graph_config=config_object_json.graph,
+            input_binding=binding,
             content_type_json=True,
         ),
         None,
@@ -136,8 +179,10 @@ def parse_multipart_pipeline_request(
     query_params: pipeline_query_params,
 ):
     """Build pipeline request data from multipart form fields and uploads."""
-    forbidden_fields = FORBIDDEN_OWNERSHIP_FIELDS.intersection(
-        set(request.form).union(request.files)
+    forbidden_fields = set(
+        FORBIDDEN_OWNERSHIP_FIELDS.intersection(
+            set(request.form).union(request.files)
+        )
     )
     forbidden_fields.update(find_forbidden_multipart_config_fields())
     if forbidden_fields:
@@ -152,10 +197,50 @@ def parse_multipart_pipeline_request(
             int(HTTPResponses.BAD_REQUEST),
         )
 
-    data = request.files.get("data", False)
-    document_server_config = request.files.get("document_server_config", False)
+    try:
+        binding = _parse_multipart_input()
+    except InputBindingError as exc:
+        return None, _error_response(query_params.process_name, str(exc))
+
+    data_parts = request.files.getlist("data")
+    document_server_parts = request.files.getlist("document_server_config")
+    if len(data_parts) > 1 or len(document_server_parts) > 1:
+        return None, _error_response(
+            query_params.process_name, "Duplicate data or document_server_config parts"
+        )
+    data = data_parts[0] if data_parts else False
+    document_server_config = (
+        document_server_parts[0] if document_server_parts else False
+    )
     vector_store_config = request.files.get("vectorstore_server_config", False)
     data_upload = False
+
+    try:
+        if binding["kind"] == "server":
+            if data:
+                raise InputBindingError("Server input forbids a data upload")
+            if not document_server_config:
+                raise InputBindingError(
+                    "Server input requires document_server_config"
+                )
+            parsed_document_server = yaml.safe_load(document_server_config.stream)
+            document_server_config.stream.seek(0)
+            document_server_config = _apply_server_binding(
+                parsed_document_server, binding
+            )
+        else:
+            if not data:
+                raise InputBindingError("Fresh ZIP input requires data")
+            if (
+                document_server_config
+                or "dataSourceId" in request.form
+                or "dataSourceId" in request.files
+            ):
+                raise InputBindingError(
+                    "ZIP input forbids document_server_config and dataSourceId"
+                )
+    except (InputBindingError, yaml.YAMLError) as exc:
+        return None, _error_response(query_params.process_name, str(exc))
 
     if vector_store_config:
         if isinstance(vector_store_config, FileStorage):
@@ -164,15 +249,6 @@ def parse_multipart_pipeline_request(
             vector_store_config = DEFAULT_VECTOR_STORE.copy()
     else:
         vector_store_config = DEFAULT_VECTOR_STORE.copy()
-
-    if not data and not document_server_config:
-        return None, (
-            jsonify(
-                name=query_params.process_name,
-                error="Neither data provided for upload with 'data' key nor a config file for documents on a server",
-            ),
-            int(HTTPResponses.BAD_REQUEST),
-        )
 
     if (
         data
@@ -189,7 +265,7 @@ def parse_multipart_pipeline_request(
 
     try:
         limits = UploadLimits.from_config(app_context.app.config)
-        if data and not document_server_config:
+        if binding["kind"] == "zip":
             data = temporary_upload_path(
                 app_context.storage.file_storage_dir,
                 data,
@@ -223,6 +299,7 @@ def parse_multipart_pipeline_request(
             embedding_config=request.files.get(f"{StepsName.EMBEDDING}_config", None),
             clustering_config=request.files.get(f"{StepsName.CLUSTERING}_config", None),
             graph_config=request.files.get(f"{StepsName.GRAPH}_config", None),
+            input_binding=binding,
         ),
         None,
     )

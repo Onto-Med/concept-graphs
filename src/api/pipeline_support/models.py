@@ -35,6 +35,7 @@ class PipelineRequestData:
     embedding_config: object = None
     clustering_config: object = None
     graph_config: object = None
+    input_binding: dict | None = None
     content_type_json: bool = False
 
 

@@ -4,7 +4,8 @@ import logging
 import pathlib
 
 from src.api.pipeline_support.models import PipelineRequestData, PreparedPipeline
-from src.api.services.configuration import read_config
+from src.api.services.configuration import persist_config, read_config
+from src.api.services.input_binding import InputBindingError, persist_zip_binding
 from src.api.services.upload_storage import UploadLimits
 from src.core import (
     cluster_functions,
@@ -109,6 +110,7 @@ def configure_process_step(
     vector_store_config: dict | None,
 ):
     """Read step configuration and apply step-specific runtime inputs."""
+    delay_config_persistence = step_name == StepsName.DATA and request_data.data_upload
     read_config(
         app=app_context.app,
         processor=process_obj,
@@ -117,6 +119,7 @@ def configure_process_step(
         config=config,
         language=query_params.language,
         mode="json" if request_data.content_type_json else "yaml",
+        persist=not delay_config_persistence,
     )
 
     if step_name == StepsName.DATA:
@@ -132,6 +135,32 @@ def configure_process_step(
             replace_keys=request_data.replace_keys,
             label_getter=request_data.label_getter,
         )
+        if request_data.data_upload:
+            upload_ids = {
+                document.get("uploadReference", {}).get("uploadId")
+                for document in (process_obj.data or [])
+                if isinstance(document, dict)
+            }
+            if len(upload_ids) != 1 or None in upload_ids:
+                raise InputBindingError(
+                    "Published ZIP did not produce one canonical uploadId"
+                )
+            request_data.input_binding = persist_zip_binding(
+                app_context.storage.file_storage_dir,
+                query_params.process_name,
+                upload_ids.pop(),
+            )
+            configured_language = (
+                config.get("language", query_params.language)
+                if isinstance(config, dict)
+                else query_params.language
+            )
+            persist_config(
+                process_obj,
+                step_name,
+                query_params.process_name,
+                configured_language,
+            )
     elif step_name == StepsName.EMBEDDING:
         process_obj.storage_method = embedding_storage_method(
             process_obj, vector_store_config

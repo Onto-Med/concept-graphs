@@ -22,6 +22,13 @@ from src.pipeline.status import PipelineQueryParams
 from src.pipeline.steps.preprocessing_util import PreprocessingUtil
 
 
+def _input_part(value=None):
+    value = value or {"kind": "zip"}
+    import json
+
+    return (BytesIO(json.dumps(value).encode()), "input.json", "application/json")
+
+
 def _query_params(process_name="proc"):
     return PipelineQueryParams(
         process_name=process_name,
@@ -56,7 +63,13 @@ def test_parse_pipeline_config_json_accepts_vectorstore_aliases():
 
 
 def test_parse_json_pipeline_request_requires_document_server():
-    parsed_config = parse_pipeline_config_json({"name": "proc", "config": {}})
+    parsed_config = parse_pipeline_config_json(
+        {
+            "name": "proc",
+            "input": {"kind": "server", "dataSourceId": "source", "index": "idx"},
+            "config": {},
+        }
+    )
 
     with Flask(__name__).app_context():
         request_data, error = parse_json_pipeline_request(
@@ -67,13 +80,14 @@ def test_parse_json_pipeline_request_requires_document_server():
     response, status = error
     assert status == 400
     assert response.json["name"] == "proc"
-    assert "No configuration entry" in response.json["error"]
+    assert "requires a document_server" in response.json["error"]
 
 
 def test_parse_json_pipeline_request_uses_defaults_and_config_sections():
     parsed_config = parse_pipeline_config_json(
         {
             "name": "proc",
+            "input": {"kind": "server", "dataSourceId": "source", "index": "idx"},
             "document_server": {
                 "url": "http://docs",
                 "replace_keys": {"text": "content"},
@@ -105,7 +119,9 @@ def test_parse_multipart_pipeline_request_rejects_missing_data_and_document_serv
     app = Flask(__name__)
     app_context = SimpleNamespace(storage=SimpleNamespace(file_storage_dir=tmp_path))
 
-    with app.test_request_context("/pipeline", method="POST", data={}):
+    with app.test_request_context(
+        "/pipeline", method="POST", data={"input": _input_part()}
+    ):
         request_data, error = parse_multipart_pipeline_request(
             app_context, _query_params("proc")
         )
@@ -114,7 +130,7 @@ def test_parse_multipart_pipeline_request_rejects_missing_data_and_document_serv
     response, status = error
     assert status == 400
     assert response.json["name"] == "proc"
-    assert "Neither data provided" in response.json["error"]
+    assert "requires data" in response.json["error"]
 
 
 def test_parse_multipart_pipeline_request_saves_uploads_and_reads_vector_config(
@@ -129,6 +145,7 @@ def test_parse_multipart_pipeline_request_saves_uploads_and_reads_vector_config(
         "/pipeline",
         method="POST",
         data={
+            "input": _input_part(),
             "data": (BytesIO(b"zip-content"), "docs.zip"),
             "labels": (BytesIO(b"labels"), "labels.yaml"),
             "vectorstore_server_config": (
@@ -276,7 +293,10 @@ def test_zip_request_cannot_omit_data_step(tmp_path):
 
     response = app.test_client().post(
         "/pipeline?process=proc&skip_steps=data",
-        data={"data": (BytesIO(b"zip-content"), "docs.zip")},
+        data={
+            "input": _input_part(),
+            "data": (BytesIO(b"zip-content"), "docs.zip"),
+        },
     )
 
     assert response.status_code == 400
@@ -297,7 +317,10 @@ def test_operator_archive_limit_caps_request_staging(tmp_path):
     with app.test_request_context(
         "/pipeline",
         method="POST",
-        data={"data": (BytesIO(b"four"), "docs.zip")},
+        data={
+            "input": _input_part(),
+            "data": (BytesIO(b"four"), "docs.zip"),
+        },
     ):
         request_data, error = parse_multipart_pipeline_request(
             app_context,
@@ -322,6 +345,7 @@ def test_label_staging_failure_cleans_already_staged_zip(tmp_path):
         "/pipeline",
         method="POST",
         data={
+            "input": _input_part(),
             "data": (BytesIO(b"zip"), "docs.zip"),
             "labels": (BytesIO(b"four"), "labels.yaml"),
         },

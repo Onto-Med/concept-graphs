@@ -31,6 +31,7 @@ def test_pipeline_maps_upload_failures_and_cleans_staging(
         labels=staged_labels,
         data_upload=True,
         vector_store_config=None,
+        input_binding={"kind": "zip"},
     )
     query_params = PipelineQueryParams(
         process_name="proc",
