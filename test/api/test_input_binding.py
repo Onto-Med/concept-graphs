@@ -335,6 +335,175 @@ def test_stored_configuration_transport_exposes_only_top_level_binding(monkeypat
     assert "password" not in response.get_data(as_text=True)
 
 
+@pytest.mark.parametrize("request_format", ["json", "multipart"])
+def test_server_posts_reload_and_reject_unsafe_resume(monkeypatch, tmp_path, request_format):
+    from functools import partial
+
+    from main import create_app
+    import src.api.pipeline as orchestration
+    import src.api.pipeline_support.steps as steps
+    import src.api.services.configuration as configuration
+    from src.pipeline.base import BaseUtil
+    from src.pipeline.status import StepsName
+
+    binding = {"kind": "server", "dataSourceId": "source-雪", "index": "reports-current"}
+    artifacts = tmp_path / "artifacts"
+    events = []
+
+    class SyntheticProcessor:
+        # Exercise the real YAML configuration methods without constructing NLP processors.
+        read_config = BaseUtil.read_config
+        read_stored_config = BaseUtil.read_stored_config
+        file_storage_path = BaseUtil.file_storage_path
+        default_config = property(lambda self: {})
+        sub_config_names = property(lambda self: [])
+        necessary_config_keys = property(lambda self: [])
+
+        def __init__(self, app, file_storage, step_name):
+            self._app = app
+            self._file_storage = file_storage
+            self.process_step = step_name
+            self.config = {}
+
+        def has_process(self, process):
+            return (self._file_storage / process / "cache.json").exists()
+
+        def read_labels(self, labels):
+            pass
+
+        def read_data(self, data, **kwargs):
+            assert data == [{"text": "synthetic document"}]
+
+    for name, step_name in [
+        ("PreprocessingUtil", StepsName.DATA),
+        ("PhraseEmbeddingUtil", StepsName.EMBEDDING),
+        ("ClusteringUtil", StepsName.CLUSTERING),
+        ("GraphCreationUtil", StepsName.GRAPH),
+        ("ConceptGraphIntegrationUtil", StepsName.INTEGRATION),
+    ]:
+        monkeypatch.setattr(
+            configuration, name, partial(SyntheticProcessor, step_name=step_name)
+        )
+    monkeypatch.setattr(
+        steps,
+        "pipeline_process_definitions",
+        lambda vector_store, data: [
+            (StepsName.DATA, partial(SyntheticProcessor, step_name=StepsName.DATA),
+             data.data_config, None)
+        ],
+    )
+
+    def load_documents(context, query, data):
+        events.append("documents")
+        assert read_process_binding(artifacts, query.process_name) == binding
+        assert data.document_server_config["dataSourceId"] == binding["dataSourceId"]
+        assert data.document_server_config["index"] == binding["index"]
+        data.data = [{"text": "synthetic document"}]
+
+    real_prepare = steps.prepare_pipeline_processes
+
+    def prepare(*args):
+        events.append("prepare")
+        return real_prepare(*args)
+
+    def load_cache(**kwargs):
+        events.append("cache")
+        assert kwargs["step"] == StepsName.DATA
+        # A JSON marker stands in for cached artifacts; never deserialize a pickle.
+        return object()
+
+    def start_thread(*args):
+        events.append("thread")
+        return None
+
+    monkeypatch.setattr(orchestration, "load_data_from_document_server", load_documents)
+    # Normalization normally probes Marqo even for default settings.
+    monkeypatch.setattr(orchestration, "normalize_vector_store_config", lambda config: None)
+    monkeypatch.setattr(orchestration, "prepare_pipeline_processes", prepare)
+    monkeypatch.setattr(steps.FactoryLoader, "load", load_cache)
+    monkeypatch.setattr(orchestration, "start_pipeline_thread", start_thread)
+
+    def new_app():
+        return create_app(
+            file_storage_dir=str(artifacts),
+            upload_storage_dir=str(tmp_path / "uploads"),
+            logging_setup_tuples=[],
+        )
+
+    def post(app, requested_binding):
+        if request_format == "json":
+            return app.test_client().post(
+                "/pipeline?process=proc",
+                json={
+                    "input": requested_binding,
+                    "document_server": {},
+                    "config": {"data": {"marker": "stored-雪"}},
+                },
+            )
+        return app.test_client().post(
+            "/pipeline?process=proc",
+            data={
+                "input": _part(requested_binding),
+                "document_server_config": (BytesIO(b"{}"), "docs.yaml"),
+                "data_config": (BytesIO("marker: stored-雪\n".encode()), "data.yaml"),
+            },
+        )
+
+    first_app = new_app()
+    response = post(first_app, binding)
+    assert response.status_code == 202, response.json
+    assert events == ["documents", "prepare", "thread"]
+    binding_path = artifacts / "proc" / "input.json"
+    published = binding_path.read_bytes()
+    published_stat = binding_path.stat()
+    assert json.loads(published) == binding
+    config_path = artifacts / "proc" / "proc_data_config.yaml"
+    persisted_config = config_path.read_bytes()
+    cache_path = artifacts / "proc" / "cache.json"
+    cache_path.write_text('{"synthetic": true}\n', encoding="utf-8")
+
+    reloaded_app = new_app()
+    first_context = first_app.extensions["concept_graphs_context"]
+    reloaded_context = reloaded_app.extensions["concept_graphs_context"]
+    assert reloaded_context is not first_context
+    assert reloaded_context.pipeline.active_objects == {}
+    assert reloaded_context.processes.threads == {}
+    response = reloaded_app.test_client().get(
+        "/pipeline/configuration?default=false&process=proc"
+    )
+    assert response.status_code == 200, response.json
+    assert response.json["input"] == binding
+    assert response.json["config"]["data"] == {"marker": "stored-雪"}
+    assert response.json["language"] == "en"
+
+    events.clear()
+    response = post(reloaded_app, binding)
+    assert response.status_code == 202, response.json
+    # Identical resume still loads documents; it is not an offline cached resume.
+    assert events == ["documents", "prepare", "cache", "thread"]
+    assert binding_path.read_bytes() == published
+    assert binding_path.stat().st_ino == published_stat.st_ino
+    assert binding_path.stat().st_mtime_ns == published_stat.st_mtime_ns
+
+    for rejection in ("dataSourceId", "index", "missing", "invalid"):
+        requested = dict(binding)
+        if rejection in ("dataSourceId", "index"):
+            requested[rejection] = "different"
+        elif rejection == "missing":
+            binding_path.unlink()
+        else:
+            binding_path.write_text("{}\n", encoding="utf-8")
+        before = binding_path.read_bytes() if binding_path.exists() else None
+        events.clear()
+        response = post(new_app(), requested)
+        assert response.status_code == 409, (rejection, response.json)
+        assert response.json["error"]
+        assert events == [], rejection  # No fetch, preparation, cache load, or thread.
+        assert (binding_path.read_bytes() if binding_path.exists() else None) == before
+        assert config_path.read_bytes() == persisted_config
+        assert cache_path.read_text(encoding="utf-8") == '{"synthetic": true}\n'
+
+
 def test_conflict_is_checked_before_pipeline_cache_mutation(monkeypatch, tmp_path):
     import src.api.pipeline as module
 
