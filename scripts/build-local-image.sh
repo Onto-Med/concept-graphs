@@ -1,22 +1,48 @@
 #!/usr/bin/env bash
 # Build the current checkout; never push, start containers, or change Compose.
-# Usage (from any directory): bash /path/to/concept-graphs/scripts/build-local-image.sh [image-name]
-# Default tag: concept-graphs-api:<project.version from pyproject.toml>.
+# Usage (from any directory): bash /path/to/concept-graphs/scripts/build-local-image.sh [--lean] [image-name]
+# Default tag: concept-graphs-api:<project.version from pyproject.toml>; --lean adds -lean.
 # Requires Docker and an existing Python with tomllib (Python 3.11+); no host installs.
 # Before running: review the context and .dockerignore for private files/caches.
 # .dockerignore excludes document_dump.json, uploads/, and .ruff_cache/.
 # Network approval is required: --pull=false does NOT disable downloads. Docker
-# may fetch a missing base image; RUN pip install uv and uv sync download packages
-# (including large ML dependencies). This script does not download NLP models.
+# may fetch a missing base image; both Dockerfiles install uv. The standard build
+# installs large ML dependencies; --lean defers dependencies/models to runtime.
 set -euo pipefail
 
-if [[ $# -gt 1 ]]; then
-  echo "Usage: $0 [image-name]" >&2
-  exit 1
-fi
+usage() {
+  printf 'Usage: %s [--lean] [image-name]\n' "$0"
+  printf '%s\n' \
+    '  Default: Dockerfile -> concept-graphs-api:<project.version>' \
+    '  --lean: Dockerfile-runtime-download -> concept-graphs-api:<project.version>-lean' \
+    '  image-name: optional replacement name, without tag or digest; flags may precede or follow it.' \
+    '  -h, --help: show this help without building.' \
+    'Builds only; never starts containers or creates/mounts persistent volumes.' \
+    'Lean defers dependencies/models to startup, not CPU-only or reduced total disk usage.' \
+    'For persistent venv/cache/results/uploads runtime usage, see README.md (Docker).'
+}
+
+lean=false
+image_name="concept-graphs-api"
+image_name_set=false
+for arg in "$@"; do
+  case "$arg" in
+    --lean) lean=true ;;
+    -h|--help) usage; exit 0 ;;
+    -*) echo "Error: unknown option: $arg" >&2; usage >&2; exit 1 ;;
+    *)
+      if [[ "$image_name_set" == true ]]; then
+        echo "Error: provide at most one image name." >&2
+        usage >&2
+        exit 1
+      fi
+      image_name="$arg"
+      image_name_set=true
+      ;;
+  esac
+done
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-image_name="${1-concept-graphs-api}"
 if [[ -z "$image_name" || "$image_name" == -* || "$image_name" == *@* || "${image_name##*/}" == *:* ]]; then
   echo "Error: provide an image name without a tag or digest." >&2
   exit 1
@@ -55,5 +81,17 @@ print(version)
 PY
 )"
 
+dockerfile="$repo_root/Dockerfile"
+if [[ "$lean" == true ]]; then
+  dockerfile="$repo_root/Dockerfile-runtime-download"
+  version="${version}-lean"
+  echo '[concept-graphs] Lean: dependencies/models are deferred to startup; total disk usage is not reduced.'
+  echo '[concept-graphs] Persistent volumes are runtime-only; see README.md for the Compose image override (--pull never).'
+fi
+if [[ ${#version} -gt 128 ]]; then
+  echo "Error: resulting Docker tag exceeds 128 characters." >&2
+  exit 1
+fi
+
 printf '[concept-graphs] Building local image %s:%s from %s\n' "$image_name" "$version" "$repo_root"
-exec docker build --pull=false --file "$repo_root/Dockerfile" --tag "$image_name:$version" "$repo_root"
+exec docker build --pull=false --file "$dockerfile" --tag "$image_name:$version" "$repo_root"

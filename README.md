@@ -130,7 +130,7 @@ Run the examples from the repository root. Dockerfiles describe image builds; Co
 | File | Purpose and use |
 |---|---|
 | [`Dockerfile`](Dockerfile) | Installs locked dependencies at build time (`uv sync --frozen --no-group test`). Starts Waitress on container port 9007 with `uv run --no-sync waitress-serve --call --port=9007 main:create_app`; it does not explicitly download NLP models. |
-| [`scripts/build-local-image.sh`](scripts/build-local-image.sh) | Builds this checkout with `Dockerfile`, tagging `concept-graphs-api:<project.version>` from `pyproject.toml`. Accepts an optional image name without a tag. Builds only: no push, application start, or Compose changes. Requires Docker and an existing Python 3.11+ with `tomllib`. |
+| [`scripts/build-local-image.sh`](scripts/build-local-image.sh) | Builds this checkout with `Dockerfile`, tagging `concept-graphs-api:<project.version>` from `pyproject.toml`; `--lean` selects `Dockerfile-runtime-download` and adds `-lean` to the tag. Accepts an optional image name without a tag (`--help` for usage). Builds only: no push, application start, or Compose changes. Requires Docker and an existing Python 3.11+ with `tomllib`. |
 | [`Dockerfile-runtime-download`](Dockerfile-runtime-download) | Defers dependency installation to startup via [`docker-entrypoint-runtime-download.sh`](docker-entrypoint-runtime-download.sh), then optionally downloads NLP/tokenizer models before starting Waitress. For an explicitly chosen runtime-download image, not automatically selected by any Compose file. |
 | [`docker-compose.yml`](docker-compose.yml) | Standalone/default registry-image setup on Compose's default network; publishes `9007:9007` and mounts `results` and `durable_uploads`. Despite being the local default, it does not build local source. |
 | [`docker-compose-network.yml`](docker-compose-network.yml) | Same registry image, port and storage, joined to the pre-existing external network `concept-graphs-network` for communication with other services. |
@@ -142,7 +142,28 @@ Build a local image (may download large dependencies even with `--pull=false`):
 
 ```bash
 bash scripts/build-local-image.sh
+# Smaller runtime-download image (same dependencies, installed at startup):
+bash scripts/build-local-image.sh --lean
+# Optional image name, flags accepted before or after it:
+bash scripts/build-local-image.sh my-local/concept-graphs-api --lean
 ```
+
+Lean uses the existing runtime-download image style (roughly 200 MB before runtime installation; actual size varies). It reduces **image size**, not total system disk usage, and is not CPU-only: dependencies and `uv.lock` are unchanged. The build still installs `uv` and may fetch the base image, but does not install application dependencies or download models. Builds do not mount/create persistent volumes or start containers.
+
+To run the local lean image with the existing GitHub-image variant's persistent `venv`, `cache`, `results`, and `durable_uploads` volumes, use an inline image override (no Compose file changes). From the repository root, with the external `concept-graphs-network` already arranged:
+
+```bash
+version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+docker compose -f docker-compose-network-github-image.yml -f - up -d --pull never <<YAML
+services:
+  concept-graphs-api:
+    image: concept-graphs-api:${version}-lean
+YAML
+```
+
+Use the same Compose project name as your existing deployment (preserve its `-p`/`COMPOSE_PROJECT_NAME` if set); changing it selects different project-prefixed volumes. Replace the image name above if you built with a custom name. `--pull never` requires the local image to exist. This command starts the service only when you explicitly run it; it keeps the existing network and volume declarations, not a separate set of volumes.
+
+At each startup, the existing entrypoint runs `uv sync --frozen --no-group test` in `/rest_api/.venv`. Initial startup can take substantial network/disk space; the persistent venv/cache avoid repeating all downloads. Lockfile updates are synchronized on subsequent starts, but the persisted venv must remain compatible with the image's Python/platform; do not share it between incompatible runtimes. This Compose variant keeps `DOWNLOAD_MODELS: "false"`; to opt into startup model downloads, add `environment: {DOWNLOAD_MODELS: "true"}` under the service in the inline override. Download caches persist in `/root/.cache`; disabling this startup step does not prevent application model loaders from downloading on demand.
 
 Review the build context before building. [`.dockerignore`](.dockerignore) excludes tests, notebooks, `.venv/`, caches including `.ruff_cache/`, `document_dump.json`, and `uploads/`; it is not a blanket exclusion of all private/configuration files. Do not include secrets in the context.
 
