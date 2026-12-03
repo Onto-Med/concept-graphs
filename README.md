@@ -1,7 +1,7 @@
 [![Code style: Ruff](https://img.shields.io/badge/code%20style-ruff-46a2f1.svg)](https://docs.astral.sh/ruff/)  
 Docker Image: 
 ``
-docker pull ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.1.2
+docker pull ghcr.io/onto-med/concept-graphs/concept-graphs-api:<version>
 ``
 # Concept Graphs
 
@@ -123,20 +123,46 @@ That context contains grouped runtime state for:
 
 ## Docker
 
-Build and start the default compose setup:
+### Dockerfiles and Compose variants
+
+Run the examples from the repository root. Dockerfiles describe image builds; Compose files describe running containers. **None of the provided Compose files has a `build:` section**: they reference a versioned registry image, using the configured tag locally if available or pulling it as needed. See each file's `image:` setting for its tag. `docker compose build` / `up --build` therefore do not build this checkout.
+
+| File | Purpose and use |
+|---|---|
+| [`Dockerfile`](Dockerfile) | Installs locked dependencies at build time (`uv sync --frozen --no-group test`). Starts Waitress on container port 9007 with `uv run --no-sync waitress-serve --call --port=9007 main:create_app`; it does not explicitly download NLP models. |
+| [`scripts/build-local-image.sh`](scripts/build-local-image.sh) | Builds this checkout with `Dockerfile`, tagging `concept-graphs-api:<project.version>` from `pyproject.toml`. Accepts an optional image name without a tag. Builds only: no push, application start, or Compose changes. Requires Docker and an existing Python 3.11+ with `tomllib`. |
+| [`Dockerfile-runtime-download`](Dockerfile-runtime-download) | Defers dependency installation to startup via [`docker-entrypoint-runtime-download.sh`](docker-entrypoint-runtime-download.sh), then optionally downloads NLP/tokenizer models before starting Waitress. For an explicitly chosen runtime-download image, not automatically selected by any Compose file. |
+| [`docker-compose.yml`](docker-compose.yml) | Standalone/default registry-image setup on Compose's default network; publishes `9007:9007` and mounts `results` and `durable_uploads`. Despite being the local default, it does not build local source. |
+| [`docker-compose-network.yml`](docker-compose-network.yml) | Same registry image, port and storage, joined to the pre-existing external network `concept-graphs-network` for communication with other services. |
+| [`docker-compose-network-github-image.yml`](docker-compose-network-github-image.yml) | Same registry image and external network, plus `venv` and `cache` named volumes and `DOWNLOAD_MODELS: "false"`. The filename does not select a different Dockerfile or image tag. |
+
+Both Dockerfiles install the default dependency groups (`vectorstore`, `rag`, `query-expansion`), not the optional `gui` group. Neither starts Streamlit or publishes a GUI port; use the separate GUI instructions under [Running locally](#running-locally).
+
+Build a local image (may download large dependencies even with `--pull=false`):
 
 ```bash
-docker compose build
-docker compose up -d
+bash scripts/build-local-image.sh
 ```
 
-The production image runs Waitress with the factory entrypoint:
+Review the build context before building. [`.dockerignore`](.dockerignore) excludes tests, notebooks, `.venv/`, caches including `.ruff_cache/`, `document_dump.json`, and `uploads/`; it is not a blanket exclusion of all private/configuration files. Do not include secrets in the context.
 
-```text
-main:create_app --call
+Start one registry-image variant (choose one, not all three):
+
+```bash
+docker compose -f docker-compose.yml up -d
+# Only if the external concept-graphs-network already exists:
+docker compose -f docker-compose-network.yml up -d
+# Alternatively, on that same pre-existing external network:
+docker compose -f docker-compose-network-github-image.yml up -d
 ```
 
-The production compose setup should use the code baked into the image. It should not bind-mount the project over `/rest_api`, because doing so can hide the image's build-time `.venv`.
+The network variants do not create their external network; arrange it separately before starting them. All three expose the API at `http://localhost:9007` and use the same service name/host port, so they are alternatives rather than parallel stacks.
+
+### Storage and operator settings
+
+All provided Compose files declare named volumes `results:/rest_api/tmp` for process artifacts and `durable_uploads:/rest_api/uploads` for retained ZIP uploads. Compose creates these volumes (normally project-prefixed); they survive container replacement, but removing volumes, for example with `down -v`, destroys their data. Published uploads retain the original archive, manifest and decoded documents separately from process artifacts; they are not removed by process deletion or a later pipeline failure. Failed publication cleans staging rather than publishing a partial upload. Plan retention/backups separately: there is no upload retrieval/deletion API or automatic published-upload cleanup.
+
+The GitHub-image variant additionally mounts `venv:/rest_api/.venv` and `cache:/root/.cache`. These can retain runtime-installed dependencies/download caches, but an existing `venv` volume can also mask dependencies baked into a newer image. Prefer the default or network-only variant for the standard prebuilt image. Do not bind-mount the whole project over `/rest_api`, because doing so can hide the image's build-time `.venv`; none of the provided Compose files mounts the source tree.
 
 ZIP safety limits are application-level operator settings. Values are positive decimal integers; byte limits use bytes and the decoded-character limit uses Unicode code points. They cannot be set by pipeline or preprocessing configuration:
 
@@ -149,14 +175,6 @@ ZIP_MAX_TOTAL_DECODED_CHARACTERS=50000000
 ```
 
 `ZIP_MAX_ENTRY_BYTES` must not exceed `ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES`. The archive setting is also the request-stream cap, so staging and durable publication enforce the same limit.
-
-The local development compose file may bind-mount the source tree for iterative work.
-
-Typical API URL in Docker setups:
-
-```text
-http://localhost:9007
-```
 
 The current deployment/network boundary is only an operational assumption about who can reach this service. It is not application-level authentication. ZIP ingestion does not accept or persist request ownership fields; authorization for future upload retrieval or deletion remains deferred and no such endpoints are exposed here.
 
@@ -201,7 +219,7 @@ Compose example:
 ```yaml
 services:
   concept-graphs-api:
-    image: ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.1.2
+    image: ghcr.io/onto-med/concept-graphs/concept-graphs-api:<version>
     volumes:
       - ./local-conf/rag/localization/fr.yml:/rest_api/conf/rag/localization/fr.yml:ro
       - ./local-conf/query-expansion/profiles/fr.yml:/rest_api/conf/query-expansion/profiles/fr.yml:ro
@@ -213,7 +231,7 @@ services:
 ```bash
 docker run --rm -p 9007:9007 \
   -v "$PWD/local-conf/rag/localization/fr.yml:/rest_api/conf/rag/localization/fr.yml:ro" \
-  ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.1.2
+  ghcr.io/onto-med/concept-graphs/concept-graphs-api:<version>
 ```
 
 Use the mounted profile by passing the profile/language in the request, for example:

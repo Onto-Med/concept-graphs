@@ -7,7 +7,10 @@ tmp
 __pycache__/
 **/__pycache__/
 .pytest_cache/
+.ruff_cache/
 *.py[cod]
+document_dump.json
+uploads/
 
 # Tests are not needed in runtime images
 test/
