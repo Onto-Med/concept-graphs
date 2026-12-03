@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Concept Graphs API
   description: API for managing concept graphs
-  version: 1.0.0
+  version: 1.1.2
 servers:
 - url: http://top-prod:9007
 - url: http://localhost:9007
@@ -445,6 +445,49 @@ paths:
       tags:
       - RAG
       operationId: askRagQuestionWithDocumentFilter
+  /query-expansion/profiles:
+    get:
+      summary: List query-expansion domain profiles
+      description: Returns API-side query-expansion domain profile metadata used by clients such as the Streamlit GUI to populate category and semantic-relation controls.
+      responses:
+        '200':
+          description: Available query-expansion domain profiles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  profiles:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/QueryExpansionDomainProfile'
+                required:
+                - profiles
+      tags:
+      - Query expansion
+      operationId: listQueryExpansionProfiles
+  /query-expansion/profiles/{profile_name}:
+    get:
+      summary: Get query-expansion domain profile metadata
+      parameters:
+      - name: profile_name
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Domain profile name, e.g. `medical_en` or `medical_de`; spaces and hyphens are normalized to underscores, so `medical de` and `medical-de` resolve to `medical_de`.
+      responses:
+        '200':
+          description: Query-expansion domain profile metadata, including applicable backend-neutral semantic relations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueryExpansionDomainProfile'
+        '404':
+          description: Domain profile not found
+      tags:
+      - Query expansion
+      operationId: getQueryExpansionProfile
   /query-expansion:
     post:
       summary: Generate source-grounded query-expansion candidates
@@ -782,17 +825,114 @@ components:
       - message
     ExpansionCategory:
       type: string
-      description: Semantic category requested from/assigned by the expansion LLM.
-      enum:
-      - synonym
-      - medication
-      - diagnosis
-      - symptom
-      - procedure
-      - abbreviation
-      - broader_term
-      - narrower_term
-      - related_term
+      description: Semantic category requested from/assigned by the expansion LLM. Allowed values are defined by the selected query-expansion domain profile; built-in medical profiles include synonym, medication, diagnosis, symptom, procedure, abbreviation, broader_term, narrower_term, and related_term.
+    QueryExpansionDomainProfileCategory:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Category ID defined by the domain profile.
+        label:
+          type: string
+          description: Human-readable category label.
+          example: Symptom
+        description:
+          type: string
+          description: Localized/domain-specific category description.
+      required:
+      - id
+      - label
+      - description
+    QueryExpansionDomainProfileRelation:
+      type: object
+      description: Backend-neutral semantic relation available for a query-expansion domain profile. These are relation IDs used in query-expansion results, not retrieval strategy or query-language IDs.
+      properties:
+        id:
+          type: string
+          description: Stable semantic relation ID.
+          enum:
+          - equivalent_to
+          - related_to
+          - may_indicate
+          - treated_by
+          - investigated_by
+          - confirmed_by
+          - broader_than
+          - narrower_than
+        label:
+          type: string
+          description: Human-readable relation label.
+          example: May Indicate
+        description:
+          type: string
+          description: Human-readable semantic meaning of the relation.
+        source_categories:
+          type: array
+          items:
+            type: string
+          description: Profile category IDs that may appear on the source side of the relation.
+        target_categories:
+          type: array
+          items:
+            type: string
+          description: Profile category IDs that may appear on the target side of the relation.
+      required:
+      - id
+      - label
+      - description
+      - source_categories
+      - target_categories
+    QueryExpansionDomainProfile:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Domain profile name.
+          example: medical_de
+        language_name:
+          type: string
+          description: Human-readable language/domain label.
+          example: Deutsch
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueryExpansionDomainProfileCategory'
+        default_categories:
+          type: array
+          items:
+            type: string
+          description: Profile categories used when a request omits `categories`.
+        relations:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueryExpansionDomainProfileRelation'
+          description: Backend-neutral semantic relations applicable to the profile categories.
+        default_relations:
+          type: array
+          items:
+            type: string
+            enum:
+            - equivalent_to
+            - related_to
+            - may_indicate
+            - treated_by
+            - investigated_by
+            - confirmed_by
+            - broader_than
+            - narrower_than
+          description: Profile relation IDs used by default for clients that pre-populate semantic relation mappings. Values are always a subset of `relations[*].id` and do not imply retrieval/query behavior.
+          example:
+          - may_indicate
+          - treated_by
+          - investigated_by
+          - confirmed_by
+      required:
+      - name
+      - language_name
+      - categories
+      - default_categories
+      - relations
+      - default_relations
     GroundingStatus:
       type: string
       description: How well a generated candidate is supported by configured sources.
@@ -873,22 +1013,44 @@ components:
           description: Drop candidates below `minimum_score` instead of returning them as `llm_only`.
     QueryExpansionPromptConfig:
       type: object
-      description: Optional prompt profile/template/category-description overrides. Defaults are loaded from `conf/query-expansion/localization/{language}.yml`.
+      description: Optional domain profile/template/category-description overrides. Profiles are loaded from `conf/query-expansion/profiles/<profile>.yml`; if no requested profile exists, the service falls back to the built-in default domain profile.
       properties:
         profile:
           type: string
           nullable: true
-          description: Prompt profile/language file to load, e.g. `de` or `en`. Defaults to request language.
-          example: de
+          description: Domain profile file to load, e.g. `medical_de` or `medical_en`. Spaces and hyphens are normalized to underscores, so `medical de` and `medical-de` resolve to `medical_de`. Bare language names such as `de` do not imply a medical profile.
+          example: medical_de
         template:
           type: string
           nullable: true
-          description: Optional prompt template override. Supports `{term}`, `{language}`, `{language_name}`, `{limit_per_category}`, `{categories_json}`, and `{schema_instruction}`.
+          description: Optional prompt template override. Supports `{term}`, `{language}`, `{language_name}`, `{limit_per_category}`, `{categories_json}`, `{relations_json}`, and `{schema_instruction}`.
         category_descriptions:
           type: object
-          description: Optional localized/custom category descriptions keyed by stable category ID.
+          description: Optional localized/custom category descriptions keyed by selected domain-profile category ID.
           additionalProperties:
             type: string
+    QueryExpansionRelationDefinition:
+      type: object
+      description: Backend-neutral relation definition connecting allowed source/target categories.
+      properties:
+        id:
+          $ref: '#/components/schemas/QueryExpansionRelation'
+        source_categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExpansionCategory'
+        target_categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExpansionCategory'
+        description:
+          type: string
+          description: Human-readable semantic meaning of the relation.
+      required:
+      - id
+      - source_categories
+      - target_categories
+      - description
     QueryExpansionRequest:
       type: object
       properties:
@@ -904,7 +1066,7 @@ components:
           example: en
         categories:
           type: array
-          description: Semantic expansion categories requested from the LLM.
+          description: Semantic expansion categories requested from the LLM. If omitted, the selected domain profile's `default_categories` are used, falling back to built-in medical defaults.
           items:
             $ref: '#/components/schemas/ExpansionCategory'
         limit_per_category:
@@ -924,6 +1086,16 @@ components:
           $ref: '#/components/schemas/QueryExpansionGroundingOptions'
         prompt:
           $ref: '#/components/schemas/QueryExpansionPromptConfig'
+        relations:
+          type: array
+          description: Semantic relation IDs the LLM may use in this request.
+          items:
+            $ref: '#/components/schemas/QueryExpansionRelation'
+        relation_definitions:
+          type: array
+          description: Allowed backend-neutral relation definitions connecting categories. These define the request mini-ontology, not search behavior.
+          items:
+            $ref: '#/components/schemas/QueryExpansionRelationDefinition'
       required:
       - term
       - llm
@@ -986,6 +1158,73 @@ components:
       - category
       - status
       - confidence
+    QueryExpansionRelation:
+      type: string
+      description: Backend-neutral semantic relation between expansion concepts.
+      enum:
+      - equivalent_to
+      - related_to
+      - may_indicate
+      - treated_by
+      - investigated_by
+      - confirmed_by
+      - broader_than
+      - narrower_than
+    ExpansionConcept:
+      type: object
+      description: Backend-neutral concept group produced by query expansion.
+      properties:
+        id:
+          type: string
+          description: Stable concept identifier within this response.
+        label:
+          type: string
+          description: Preferred human-readable concept label.
+        category:
+          $ref: '#/components/schemas/ExpansionCategory'
+        terms:
+          type: array
+          description: Terms, synonyms, variants, or labels belonging to this concept.
+          items:
+            type: string
+        metadata:
+          type: object
+          description: Optional source- or generator-specific concept metadata.
+      required:
+      - id
+      - label
+      - category
+    ExpansionSemanticRelation:
+      type: object
+      description: Backend-neutral semantic relation between expansion concepts. It does not encode search-engine methods or executable query DSL.
+      properties:
+        source_concept_id:
+          type: string
+          description: Source concept ID in this response.
+        relation:
+          $ref: '#/components/schemas/QueryExpansionRelation'
+        target_concept_id:
+          type: string
+          description: Target concept ID in this response.
+        confidence:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 1.0
+          default: 0.0
+          description: Confidence in the semantic relation, if available.
+        evidence:
+          type: array
+          description: Optional grounding/source evidence supporting the relation.
+          items:
+            $ref: '#/components/schemas/QueryExpansionEvidence'
+        metadata:
+          type: object
+          description: Optional source- or generator-specific relation metadata.
+      required:
+      - source_concept_id
+      - relation
+      - target_concept_id
     QueryExpansionResponse:
       type: object
       properties:
@@ -1002,6 +1241,16 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/GroundedExpansionCandidate'
+        concepts:
+          type: array
+          description: Optional backend-neutral semantic concept groups.
+          items:
+            $ref: '#/components/schemas/ExpansionConcept'
+        relations:
+          type: array
+          description: Optional backend-neutral semantic relations between concepts.
+          items:
+            $ref: '#/components/schemas/ExpansionSemanticRelation'
       required:
       - term
       - language

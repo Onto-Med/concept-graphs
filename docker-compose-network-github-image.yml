@@ -1,10 +1,11 @@
 services:
   concept-graphs-api:
-    image: ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.1.0
+    image: ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.1.2
     restart: unless-stopped
     ports:
       - 9007:9007
     environment:
+      DOWNLOAD_MODELS: "false"
       ZIP_MAX_ARCHIVE_BYTES: 52428800
       ZIP_MAX_ENTRY_BYTES: 10485760
       ZIP_MAX_ENTRIES: 1000

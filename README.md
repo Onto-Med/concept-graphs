@@ -1,7 +1,7 @@
 [![Code style: Ruff](https://img.shields.io/badge/code%20style-ruff-46a2f1.svg)](https://docs.astral.sh/ruff/)  
 Docker Image: 
 ``
-docker pull ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.0.0
+docker pull ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.1.2
 ``
 # Concept Graphs
 
@@ -45,6 +45,12 @@ uv run --group test ruff check .
 uv run --no-sync pytest -q
 ```
 
+Install GUI extras when you want to use the Streamlit frontend:
+
+```bash
+uv sync --group gui
+```
+
 ---
 
 ## Running locally
@@ -67,6 +73,14 @@ Swagger UI / OpenAPI UI:
 http://localhost:9010/
 http://localhost:9010/openapi
 ```
+
+Start the optional Streamlit GUI in a second shell:
+
+```bash
+uv run --group gui streamlit run src/gui/app.py
+```
+
+The GUI lets you configure the API base URL from its sidebar.
 
 The OpenAPI document lives at:
 
@@ -146,13 +160,14 @@ http://localhost:9007
 
 The current deployment/network boundary is only an operational assumption about who can reach this service. It is not application-level authentication. ZIP ingestion does not accept or persist request ownership fields; authorization for future upload retrieval or deletion remains deferred and no such endpoints are exposed here.
 
-### Providing extra localized prompt profiles in Docker
+### Providing extra prompt/domain profiles in Docker
 
-Prompt profiles are normal YAML files below `conf/`:
+Prompt/domain profiles are normal YAML files below `conf/`:
 
 ```text
 conf/rag/localization/<profile>.yml
-conf/query-expansion/localization/<profile>.yml
+conf/query-expansion/profiles/<profile>.yml
+conf/query-expansion/ontologies/<ontology>.yml
 ```
 
 When using the production image, do **not** bind-mount the whole project over `/rest_api`. Instead, mount only the additional profile file or profile directory into the matching `conf/` subdirectory.
@@ -186,10 +201,11 @@ Compose example:
 ```yaml
 services:
   concept-graphs-api:
-    image: ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.0.0
+    image: ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.1.2
     volumes:
       - ./local-conf/rag/localization/fr.yml:/rest_api/conf/rag/localization/fr.yml:ro
-      - ./local-conf/query-expansion/localization/fr.yml:/rest_api/conf/query-expansion/localization/fr.yml:ro
+      - ./local-conf/query-expansion/profiles/fr.yml:/rest_api/conf/query-expansion/profiles/fr.yml:ro
+      - ./local-conf/query-expansion/ontologies/medical.yml:/rest_api/conf/query-expansion/ontologies/medical.yml:ro
 ```
 
 `docker run` example:
@@ -197,7 +213,7 @@ services:
 ```bash
 docker run --rm -p 9007:9007 \
   -v "$PWD/local-conf/rag/localization/fr.yml:/rest_api/conf/rag/localization/fr.yml:ro" \
-  ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.0.0
+  ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.1.2
 ```
 
 Use the mounted profile by passing the profile/language in the request, for example:
@@ -697,7 +713,7 @@ Successful response:
 
 ## Query expansion
 
-The API can generate categorized LLM query-expansion candidates and optionally ground them against terminology/source files.
+The API can generate categorized LLM query-expansion candidates and optionally ground them against terminology/source files. The response is backend-neutral JSON; it does not create search-engine queries or expose search-engine-specific methods.
 
 Endpoint:
 
@@ -707,7 +723,7 @@ POST /query-expansion
 
 The default implementation uses LangChain and validates the LLM output with Pydantic models. A PydanticAI generator remains available for future/custom use, but is not the default runtime path.
 
-Supported built-in categories are stable API identifiers:
+Query-expansion categories are runtime domain-profile identifiers. The built-in medical fallback/profile categories are:
 
 ```text
 synonym
@@ -721,15 +737,113 @@ narrower_term
 related_term
 ```
 
-Prompt profiles live in:
+Domain prompt profiles and semantic ontologies live in:
 
 ```text
-conf/query-expansion/localization/
-  en.yml
-  de.yml
+conf/query-expansion/profiles/
+  medical_en.yml
+  medical_de.yml
+conf/query-expansion/ontologies/
+  medical.yml
 ```
 
-The profile is selected from `prompt.profile` or, if omitted, from `language`. Prompt templates and category descriptions can also be overridden per request.
+The profile is selected from `prompt.profile` or, if omitted, falls back to the default domain profile. Profile names are canonicalized to underscore IDs: values such as `medical de`, `medical-de`, and `medical_de` all resolve to `medical_de`; bare language names such as `de` do not imply a medical profile. A profile can reference a semantic ontology with `ontology: medical`. The ontology defines stable IDs and graph constraints; the profile defines prompt text and localized labels/descriptions. IDs remain the stable payload values. Prompt templates and selected category descriptions can also be overridden per request. Clients can inspect API-side profile metadata through:
+
+```text
+GET /query-expansion/profiles
+GET /query-expansion/profiles/{profile_name}
+```
+
+The response keeps the existing `expansions` map for compatibility and can also carry semantic `concepts` and `relations`. Relations use stable medical/domain identifiers such as `equivalent_to`, `related_to`, `may_indicate`, `treated_by`, `investigated_by`, `confirmed_by`, `broader_than`, and `narrower_than`. These describe meaning only; downstream clients decide how to translate them into search, RAG, or UI behavior.
+
+Requests may restrict the mini-ontology used by the LLM with `relations` and `relation_definitions`. Profile metadata includes the applicable backend-neutral relation IDs plus localized descriptions, source/target category constraints, and `default_relations` for clients that pre-populate semantic relation mappings. These defaults are metadata only and do not imply retrieval/query behavior. The service validates generated concepts/relations against the effective ontology/profile/request categories, requested relation IDs, existing concept IDs, and allowed source/target category connections before returning them.
+
+### Adding query-expansion ontologies and profiles
+
+Use an ontology when you need a new semantic vocabulary or relation graph. Use a profile when you need a new language, prompt wording, or localized labels/descriptions for an existing ontology.
+
+Ontology files live under `conf/query-expansion/ontologies/<ontology>.yml` and may contain:
+
+```yaml
+categories:
+  - id: symptom
+  - id: diagnosis
+  - id: medication
+
+default_categories:
+  - symptom
+  - diagnosis
+
+relations:
+  - id: may_indicate
+    source_categories: [symptom]
+    target_categories: [diagnosis]
+  - id: treated_by
+    source_categories: [diagnosis]
+    target_categories: [medication]
+
+default_relations:
+  - may_indicate
+  - treated_by
+```
+
+Profile files live under `conf/query-expansion/profiles/<profile>.yml` and may contain:
+
+```yaml
+ontology: medical
+language_name: Deutsch
+
+schema_instruction: |
+  Gib ausschließlich valides JSON zurück.
+
+prompt_template: |
+  Erzeuge Query-Expansion-Kandidaten für: {term}
+  Kategorien: {categories_json}
+  Relationen: {relations_json}
+  {schema_instruction}
+
+category_labels:
+  symptom: Symptom
+  diagnosis: Diagnose
+
+category_descriptions:
+  symptom: Symptome, Zeichen oder klinische Befunde.
+  diagnosis: Diagnosen oder diagnostische Entitäten.
+
+relation_labels:
+  may_indicate: Kann hinweisen auf
+  treated_by: Behandelt durch
+
+relation_descriptions:
+  may_indicate: Ein Symptom, Zeichen oder Befund kann auf eine Diagnose hinweisen.
+  treated_by: Eine Diagnose oder Erkrankung kann durch ein Medikament behandelt werden.
+```
+
+Profile field meanings:
+
+- `ontology`: ontology file stem from `conf/query-expansion/ontologies/`.
+- `language_name`: display/prompt language name used by `{language_name}`.
+- `schema_instruction`: localized instruction appended to the prompt; should still require the fixed JSON field names.
+- `prompt_template`: template for generation. Supported placeholders:
+  - `{term}`: the input term from the request.
+  - `{language}`: the request language code, for example `de` or `en`.
+  - `{language_name}`: the profile's localized language name, for example `Deutsch`.
+  - `{limit_per_category}`: requested maximum number of candidates per category.
+  - `{categories_json}`: JSON object generated by `src/query_expansion/prompts.py` from the effective request categories and the selected profile's `category_descriptions`. Keys are stable category IDs; values are localized prompt descriptions. Example: `{"symptom": "Symptome, Zeichen oder klinische Befunde.", "diagnosis": "Diagnosen oder diagnostische Entitäten."}`.
+  - `{relations_json}`: JSON array generated by `src/query_expansion/prompts.py` from the effective request relation IDs plus ontology `relations` and profile `relation_descriptions`. Each item contains `id`, `source_categories`, `target_categories`, and `description`. Example: `[{"id": "may_indicate", "source_categories": ["symptom"], "target_categories": ["diagnosis"], "description": "Ein Symptom, Zeichen oder Befund kann auf eine Diagnose hinweisen."}]`.
+  - `{schema_instruction}`: profile/default instruction describing the required JSON output shape.
+- `category_labels` / `relation_labels`: localized UI/display labels keyed by stable ontology IDs. These are returned by profile metadata endpoints for clients/UIs; they are not used as payload IDs.
+- `category_descriptions` / `relation_descriptions`: localized prompt/API descriptions keyed by stable ontology IDs. These are the text values injected into `{categories_json}` and `{relations_json}`.
+
+How the effective prompt metadata is assembled:
+
+1. Load the selected profile from `conf/query-expansion/profiles/<profile>.yml`.
+2. Load and merge its referenced ontology from `conf/query-expansion/ontologies/<ontology>.yml`.
+3. Select request `categories` / `relations`, or fall back to ontology/profile defaults.
+4. Validate selected IDs against ontology/profile metadata.
+5. Build `{categories_json}` and `{relations_json}` from the selected IDs and localized profile descriptions.
+
+If a profile omits ontology metadata, `src/query_expansion/categories.py` and `src/query_expansion/relations.py` provide built-in medical fallback helpers.
 
 ### Blablador example
 
@@ -767,7 +881,9 @@ X-API-Key: <token>
 X-Blablador-API-Key: <token>
 ```
 
-### Prompt override example
+### Domain profile and prompt override example
+
+Query-expansion profiles under `conf/query-expansion/profiles/` reference semantic ontologies under `conf/query-expansion/ontologies/`. If a request omits `categories`, the selected ontology/profile defaults are used. `src/query_expansion/categories.py` and `src/query_expansion/relations.py` only provide built-in medical fallback helpers for profiles that do not reference ontology metadata.
 
 ```json
 {
@@ -781,7 +897,7 @@ X-Blablador-API-Key: <token>
     }
   },
   "prompt": {
-    "profile": "de",
+    "profile": "medical_de",
     "category_descriptions": {
       "synonym": "Synonyme, laienverständliche Begriffe und häufige Schreibvarianten."
     }
@@ -799,7 +915,7 @@ Grounding sources are optional. Currently implemented source type:
 }
 ```
 
-Local grounding loads YAML or JSON and exact-matches generated candidates against each entry's `term` and `synonyms` after lowercasing and whitespace normalization. Optional `category` / `categories` metadata restricts grounding to matching stable category IDs.
+Local grounding loads YAML or JSON and exact-matches generated candidates against each entry's `term` and `synonyms` after lowercasing and whitespace normalization. Optional `category` / `categories` metadata restricts grounding to matching category IDs from the selected domain profile.
 
 Example YAML:
 
@@ -906,6 +1022,19 @@ uv run --group test ruff format .
 uv run --group test ruff check .
 uv run --no-sync python -m compileall -q main.py src test
 uv run --no-sync pytest -q
+```
+
+Synchronize project/API/Docker version references with:
+
+```bash
+uv run --no-sync python -m src.scripts.set_version 1.2.0
+```
+
+Preview or check without writing:
+
+```bash
+uv run --no-sync python -m src.scripts.set_version 1.2.0 --dry-run
+uv run --no-sync python -m src.scripts.set_version 1.2.0 --check
 ```
 
 ---

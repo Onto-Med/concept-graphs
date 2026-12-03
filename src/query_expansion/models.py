@@ -19,9 +19,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
-from src.query_expansion.categories import (
-    DEFAULT_EXPANSION_CATEGORIES,
-    ExpansionCategory,
+from src.query_expansion.categories import ExpansionCategory
+from src.query_expansion.relations import (
+    MEDICAL_RELATION_DEFINITIONS,
+    QueryExpansionRelation,
+    RelationDefinition,
 )
 
 
@@ -84,18 +86,18 @@ class GroundingOptions(BaseModel):
 class PromptConfig(BaseModel):
     """Prompt customization for query expansion.
 
-    Defaults are loaded from ``conf/query-expansion/localization/{language}.yml``. Request
-    values can override the selected template or category descriptions for
-    experimentation without changing the API category IDs.
+    Defaults are loaded from the selected query-expansion domain profile under
+    ``conf/query-expansion/profiles/{profile}.yml``. Request values can
+    override the selected template or category descriptions for experimentation.
     """
 
     profile: str | None = Field(
         default=None,
-        description="Prompt profile/language file to load, e.g. 'de' or 'en'. Defaults to request.language.",
+        description="Domain profile file to load, e.g. 'medical_de' or 'medical_en'. Spaces and hyphens are normalized to underscores.",
     )
     template: str | None = Field(
         default=None,
-        description="Optional prompt template override. Supports {term}, {language}, {language_name}, {limit_per_category}, {categories_json}, and {schema_instruction}.",
+        description="Optional prompt template override. Supports {term}, {language}, {language_name}, {limit_per_category}, {categories_json}, {relations_json}, and {schema_instruction}.",
     )
     category_descriptions: dict[ExpansionCategory, str] = Field(
         default_factory=dict,
@@ -122,7 +124,11 @@ class LLMConfig(BaseModel):
     )
     options: dict[str, Any] = Field(
         default_factory=dict,
-        description="Additional provider/generator-specific keyword arguments.",
+        description=(
+            "Additional provider/generator-specific keyword arguments. "
+            "Set no_structured_output=true to skip LangChain structured-output "
+            "mode and parse JSON from a normal chat response."
+        ),
     )
 
 
@@ -136,8 +142,12 @@ class QueryExpansionRequest(BaseModel):
         default="en", description="Language code used for prompting and source lookup."
     )
     categories: list[ExpansionCategory] = Field(
-        default_factory=lambda: list(DEFAULT_EXPANSION_CATEGORIES),
-        description="Semantic expansion categories requested from the LLM.",
+        default_factory=list,
+        description=(
+            "Semantic expansion categories requested from the LLM. If omitted, "
+            "the selected domain profile's default_categories are used, falling "
+            "back to built-in medical defaults."
+        ),
     )
     limit_per_category: int = Field(
         default=10,
@@ -157,6 +167,22 @@ class QueryExpansionRequest(BaseModel):
     prompt: PromptConfig = Field(
         default_factory=PromptConfig,
         description="Optional prompt profile/template/category-description overrides.",
+    )
+    relations: list[QueryExpansionRelation] = Field(
+        default_factory=lambda: [
+            relation.id for relation in MEDICAL_RELATION_DEFINITIONS
+        ],
+        description="Semantic relation IDs the LLM may use in this request.",
+    )
+    relation_definitions: list[RelationDefinition] = Field(
+        default_factory=lambda: [
+            relation.model_copy(deep=True)
+            for relation in MEDICAL_RELATION_DEFINITIONS
+        ],
+        description=(
+            "Allowed backend-neutral relation definitions connecting categories. "
+            "These define the request mini-ontology, not search behavior."
+        ),
     )
 
     @field_validator("term")
@@ -191,18 +217,6 @@ class GeneratedExpansionCandidate(BaseModel):
     def strip_candidate_term(cls, value: str) -> str:
         """Normalize accidental surrounding whitespace in generated candidates."""
         return value.strip()
-
-
-class ExpansionGeneration(BaseModel):
-    """Structured LLM output model for PydanticAI.
-
-    A PydanticAI agent should return this object. The service will then ground
-    each candidate against configured sources.
-    """
-
-    candidates: list[GeneratedExpansionCandidate] = Field(
-        default_factory=list, description="LLM-generated expansion candidates."
-    )
 
 
 class GroundingEvidence(BaseModel):
@@ -250,6 +264,70 @@ class GroundedExpansionCandidate(BaseModel):
     )
 
 
+class ExpansionConcept(BaseModel):
+    """Backend-neutral concept group produced by query expansion.
+
+    Concepts group labels/terms that should be interpreted as one semantic unit.
+    They are safe for downstream consumers to translate into search, RAG, or UI
+    behavior without coupling this package to a concrete search engine.
+    """
+
+    id: str = Field(description="Stable concept identifier within this response.")
+    label: str = Field(description="Preferred human-readable concept label.")
+    category: ExpansionCategory = Field(description="Primary semantic category.")
+    terms: list[str] = Field(
+        default_factory=list,
+        description="Terms, synonyms, variants, or labels belonging to this concept.",
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Optional source- or generator-specific concept metadata.",
+    )
+
+
+class ExpansionSemanticRelation(BaseModel):
+    """Backend-neutral semantic relation between expansion concepts."""
+
+    source_concept_id: str = Field(description="Source concept ID in this response.")
+    relation: QueryExpansionRelation = Field(description="Stable semantic relation ID.")
+    target_concept_id: str = Field(description="Target concept ID in this response.")
+    confidence: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Confidence in the semantic relation, if available.",
+    )
+    evidence: list[GroundingEvidence] = Field(
+        default_factory=list,
+        description="Optional grounding/source evidence supporting the relation.",
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Optional source- or generator-specific relation metadata.",
+    )
+
+
+class ExpansionGeneration(BaseModel):
+    """Structured LLM output model for generated semantic expansion.
+
+    Generators may return only candidates, as in the original MVP, or may also
+    propose backend-neutral concepts and semantic relations. The service grounds
+    candidates and validates concepts/relations against the request mini-ontology.
+    """
+
+    candidates: list[GeneratedExpansionCandidate] = Field(
+        default_factory=list, description="LLM-generated expansion candidates."
+    )
+    concepts: list[ExpansionConcept] = Field(
+        default_factory=list,
+        description="LLM-proposed backend-neutral concept groups.",
+    )
+    relations: list[ExpansionSemanticRelation] = Field(
+        default_factory=list,
+        description="LLM-proposed backend-neutral semantic relations.",
+    )
+
+
 class QueryExpansionResponse(BaseModel):
     """Response returned by the query-expansion service/API."""
 
@@ -257,4 +335,12 @@ class QueryExpansionResponse(BaseModel):
     language: str = Field(description="Request language.")
     expansions: dict[ExpansionCategory, list[GroundedExpansionCandidate]] = Field(
         description="Expansion candidates grouped by requested category."
+    )
+    concepts: list[ExpansionConcept] = Field(
+        default_factory=list,
+        description="Optional backend-neutral semantic concept groups.",
+    )
+    relations: list[ExpansionSemanticRelation] = Field(
+        default_factory=list,
+        description="Optional backend-neutral semantic relations between concepts.",
     )
