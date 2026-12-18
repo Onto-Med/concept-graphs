@@ -3,6 +3,10 @@
 from flask import Blueprint, Response, jsonify, request
 
 from src.api.responses import HTTPResponses
+from src.api.services.input_binding import (
+    InputBindingConflictError,
+    read_process_binding,
+)
 from src.api.services.process_management import delete_pipeline
 from src.common.parsing import string_conformity
 from src.common.threads import StoppableThread
@@ -14,10 +18,22 @@ def create_process_blueprint(app, processes, pipeline, storage):
     """Create the blueprint for process listing, status, deletion, and stop routes."""
     blueprint = Blueprint("process_routes", __name__)
 
+    def process_response(process_name, status):
+        try:
+            binding = read_process_binding(storage.file_storage_dir, process_name)
+        except InputBindingConflictError:
+            binding = None
+        return {**status, "input": binding}
+
     @blueprint.route("/processes", methods=["GET"])
     def get_all_processes_api():
         if len(processes.running) > 0:
-            return jsonify(processes=[p for p in processes.running.values()])
+            return jsonify(
+                processes=[
+                    process_response(name, status)
+                    for name, status in processes.running.items()
+                ]
+            )
         return jsonify("No saved processes."), int(HTTPResponses.NOT_FOUND)
 
     @blueprint.route("/processes/<process_id>/delete", methods=["DELETE"])
@@ -85,7 +101,7 @@ def create_process_blueprint(app, processes, pipeline, storage):
         if process is not None:
             response = processes.running.get(process, None)
             if response is not None:
-                return jsonify(response), int(HTTPResponses.OK)
+                return jsonify(process_response(process, response)), int(HTTPResponses.OK)
         return jsonify(
             name=process, error=f"No such (running) process: '{process}'"
         ), int(HTTPResponses.NOT_FOUND)

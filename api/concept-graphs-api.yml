@@ -627,7 +627,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProcessesResponse'
+                $ref: '#/components/schemas/Process'
         '404':
           description: Process not found
       tags:
@@ -786,12 +786,21 @@ components:
         name:
           type: string
           example: process1
+        input:
+          description: Validated durable input binding, or null when missing or invalid. Never inferred from process name or configuration.
+          oneOf:
+          - $ref: '#/components/schemas/ServerInputBinding'
+          - $ref: '#/components/schemas/StoredZipInputBinding'
+          - type: object
+            nullable: true
+            enum: [null]
         status:
           type: array
           items:
             $ref: '#/components/schemas/Status'
       required:
       - name
+      - input
       - status
     ProcessesResponse:
       type: object

@@ -41,6 +41,8 @@ Most corpus-bound endpoints use `process` as a query parameter, normalized throu
 
 Route modules use `src/api/responses.py` for HTTP status enum values and service helpers under `src/api/services/` for response payloads.
 
+Each process returned by `GET /processes` or `GET /status?process=...` retains its existing `name` and `status` fields and includes top-level `input` from its validated durable `input.json`: `{kind: "server", dataSourceId, index}` or `{kind: "zip", uploadId}`. Missing or invalid bindings yield `input: null` without hiding status. These reads do not infer or persist bindings or verify downstream graph existence.
+
 # OpenAPI
 
 The OpenAPI specification is kept at `api/concept-graphs-api.yml` and served through the static/docs routes. Tests include OpenAPI/Flask route parity checks.[^openapi]

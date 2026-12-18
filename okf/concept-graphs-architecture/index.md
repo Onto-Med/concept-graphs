@@ -27,6 +27,9 @@ This bundle documents the architecture, working model, and modules of the Concep
 
 # Operations
 
+* [Canonical NLP stack Compose](operations/stack-compose.md) - Single deployment definition from checkout, project isolation, bootstrap and endpoint configuration.
+* [Full-stack Compose snapshot](operations/full-stack-compose.md) - Host-specific NLP migration snapshot, external volume ownership and validation boundaries.
+
 * [Artifacts and storage](operations/artifacts-and-storage.md) - Process directories, serialized artifacts, active objects, and cache loading.
 * [Prompt/domain profiles](operations/prompt-profiles.md) - File-based localized prompt profiles for RAG and runtime domain profiles for query expansion.
 * [Version management](operations/version-management.md) - Scripted project/API/Docker version synchronization.

@@ -1,5 +1,11 @@
 # Bundle Update Log
 
+## Canonical NLP stack Compose
+* **Operations**: Added `docker-compose.stack.yml` as the single source of truth for the NLP deployment, with default project `top-nlp`, project-scoped empty storage/`nlp` network, source-built `concept-graphs-api:local`, registry-verified equivalent Elasticsearch `8.9.1` and Marqo `2.24.4-cloud` version tags, explicit Neo4j password bootstrap and configurable loopback ports/ES heap. Neutral environment names are `STACK_BIND_ADDRESS`, `API_PORT`, `ELASTICSEARCH_PORT`, `MARQO_PORT`, `NEO4J_HTTP_PORT`, `NEO4J_BOLT_PORT` and `ELASTICSEARCH_HEAP`. See `operations/stack-compose.md` and `docs/stack-compose.md` for model/dependency costs, endpoint configuration and configuration-only validation; renaming changes no runtime policy or data. Neo4j now uses `5.11.0-community` with explicit user approval for the new empty stack: same application version, different index, Linux/amd64 manifest, configuration and layers from the historical image; not byte-equivalent. Version-tag verification used anonymous public registry metadata only; no image layers were downloaded. No data migration or runtime actions; the historical host-specific migration reference remains unchanged.
+
+## Full-stack Compose snapshot
+* **Operations**: Added a host-specific `top-nlp` snapshot for the observed API/Neo4j/Elasticsearch/Marqo containers, with existing external volumes/network and pinned local images. Added migration/validation boundaries; no container adoption, runtime changes or application/module changes. PostgreSQL/backend/frontend remain excluded.
+
 ## 2026-09-03
 * **Update**: Added backend-neutral query-expansion relation vocabulary and response model fields for optional semantic `concepts`/`relations`; clarified that search-engine-specific query construction is outside `src.query_expansion`.
 * **Cleanup**: Refreshed query-expansion OKF notes after the hybrid mini-ontology implementation: clarified no default grounding source is used, documented `{relations_json}` prompt injection, updated future-work status, and marked the old query-mode note as superseded downstream-translation context.
