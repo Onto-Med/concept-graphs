@@ -14,3 +14,7 @@ def set_spacy_extensions() -> None:
         Doc.set_extension("doc_topic", default=None)
     if not Doc.has_extension("offset_in_doc"):
         Doc.set_extension("offset_in_doc", default=None)
+    if not Doc.has_extension("reference"):
+        Doc.set_extension("reference", default=None)
+    if not Doc.has_extension("upload_reference"):
+        Doc.set_extension("upload_reference", default=None)

@@ -54,6 +54,7 @@ class StorageContext:
     """Filesystem locations used by the application."""
 
     file_storage_dir: pathlib.Path
+    upload_storage_dir: pathlib.Path
 
 
 @dataclass

@@ -1,12 +1,20 @@
+import zipfile
 from types import SimpleNamespace
+
+import pytest
+from flask import Flask
 
 from src.api.pipeline_support.models import PipelineRequestData
 from src.api.pipeline_support.steps import (
+    UploadConflictError,
+    configure_process_step,
     embedding_storage_method,
     pipeline_process_definitions,
     prepare_pipeline_processes,
 )
+from src.api.services.upload_storage import UploadLimits, UploadValidationError
 from src.pipeline.status import PipelineQueryParams, ProcessStatus, StepsName
+from src.pipeline.steps.preprocessing_util import PreprocessingUtil
 
 
 class FakeProcessor:
@@ -72,8 +80,13 @@ def _query_params(
 
 def _app_context(tmp_path):
     return SimpleNamespace(
-        app=SimpleNamespace(logger=SimpleNamespace(info=lambda *args, **kwargs: None)),
-        storage=SimpleNamespace(file_storage_dir=tmp_path),
+        app=SimpleNamespace(
+            config={}, logger=SimpleNamespace(info=lambda *args, **kwargs: None)
+        ),
+        storage=SimpleNamespace(
+            file_storage_dir=tmp_path / "artifacts",
+            upload_storage_dir=tmp_path / "durable-uploads",
+        ),
         pipeline=SimpleNamespace(active_objects={}),
         processes=SimpleNamespace(running={}),
     )
@@ -90,10 +103,11 @@ def _patch_processors(monkeypatch):
     monkeypatch.setattr(
         steps,
         "read_config",
-        lambda app, processor, process_type, process_name, config, language, mode: (
+        lambda app, processor, process_type, process_name, config, language, mode, persist=True: (
             setattr(processor, "process_name", process_name)
         ),
     )
+    monkeypatch.setattr(steps, "persist_config", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         steps,
         "load_skipped_step",
@@ -142,6 +156,114 @@ def test_embedding_storage_method_selects_vectorstore_only_when_configured():
         "pickle",
         None,
     )
+
+
+def test_data_step_uses_operator_limits_not_request_config(monkeypatch, tmp_path):
+    _patch_processors(monkeypatch)
+    FakeProcessor.existing_steps = set()
+    app_context = _app_context(tmp_path)
+    app_context.app.config = {
+        "ZIP_MAX_ARCHIVE_BYTES": 123,
+        "ZIP_MAX_ENTRY_BYTES": 10,
+        "ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES": 20,
+    }
+
+    prepared = prepare_pipeline_processes(
+        app_context,
+        _query_params(skip_present=False),
+        PipelineRequestData(
+            data="data",
+            data_config={"max_archive_bytes": 999999},
+        ),
+        vector_store_config=None,
+    )
+
+    data_process = prepared.processes_threading[0][0]
+    assert data_process.upload_limits == UploadLimits(
+        max_archive_bytes=123,
+        max_entry_bytes=10,
+        max_total_uncompressed_bytes=20,
+    )
+
+
+def test_unsupported_zip_fails_before_binding_or_config_publication(tmp_path):
+    artifact_root = tmp_path / "artifacts"
+    artifact_root.mkdir()
+    durable_root = tmp_path / "durable"
+    archive_path = tmp_path / "unsupported.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("report.bin", b"data")
+
+    app = Flask(__name__)
+    app_context = SimpleNamespace(
+        app=app,
+        storage=SimpleNamespace(
+            file_storage_dir=artifact_root,
+            upload_storage_dir=durable_root,
+        ),
+    )
+    processor = PreprocessingUtil(app=app, file_storage=artifact_root)
+    request_data = PipelineRequestData(
+        data=archive_path,
+        data_upload=True,
+        input_binding={"kind": "zip"},
+        data_config={},
+    )
+
+    with pytest.raises(UploadValidationError, match="no supported document members"):
+        configure_process_step(
+            app_context,
+            processor,
+            StepsName.DATA,
+            request_data.data_config,
+            _query_params(skip_present=False),
+            request_data,
+            None,
+        )
+
+    process_dir = artifact_root / "proc"
+    assert process_dir.is_dir()
+    assert list(process_dir.iterdir()) == []
+    published = durable_root / "published"
+    assert not published.exists() or list(published.iterdir()) == []
+
+
+def test_prepare_pipeline_processes_copies_generated_upload_references(
+    monkeypatch, tmp_path
+):
+    _patch_processors(monkeypatch)
+    binding_was_published = []
+
+    def assert_binding_precedes_config(*args, **kwargs):
+        binding_was_published.append(
+            (tmp_path / "artifacts" / "proc" / "input.json").exists()
+        )
+
+    import src.api.pipeline_support.steps as steps
+
+    monkeypatch.setattr(steps, "persist_config", assert_binding_precedes_config)
+    FakeProcessor.existing_steps = set()
+    references = [
+        {"uploadId": "upload", "documentId": "one"},
+        {"uploadId": "upload", "documentId": "two"},
+    ]
+
+    prepared = prepare_pipeline_processes(
+        _app_context(tmp_path),
+        _query_params(skip_present=False),
+        PipelineRequestData(
+            data=[{"uploadReference": reference} for reference in references],
+            data_upload=True,
+        ),
+        vector_store_config=None,
+    )
+
+    assert prepared.upload_references == references
+    assert prepared.upload_references[0] is not references[0]
+    assert binding_was_published == [True]
+    assert (
+        tmp_path / "artifacts" / "proc" / "input.json"
+    ).read_text(encoding="utf-8") == '{"kind":"zip","uploadId":"upload"}\n'
 
 
 def test_prepare_pipeline_processes_skips_and_loads_present_steps(
@@ -198,6 +320,39 @@ def test_prepare_pipeline_processes_omitted_step_is_not_scheduled(
         if status["name"] == StepsName.INTEGRATION
     )
     assert integration_status["status"] == ProcessStatus.FINISHED
+
+
+def test_new_upload_conflicts_instead_of_skipping_existing_preprocessing(
+    monkeypatch, tmp_path
+):
+    import pytest
+
+    _patch_processors(monkeypatch)
+    FakeProcessor.existing_steps = {StepsName.DATA}
+    app_context = _app_context(tmp_path)
+    existing_cache = {StepsName.DATA: "existing-data"}
+    app_context.pipeline.active_objects["proc"] = existing_cache
+    existing_status = {"status": [{"name": "existing", "status": "finished"}]}
+    app_context.processes.running["proc"] = existing_status
+    staged = tmp_path / "staged.zip"
+    staged.write_bytes(b"zip")
+
+    with pytest.raises(UploadConflictError, match="cannot be submitted"):
+        prepare_pipeline_processes(
+            app_context,
+            _query_params(skip_present=True),
+            PipelineRequestData(data=staged, data_upload=True),
+            vector_store_config=None,
+        )
+
+    assert app_context.pipeline.active_objects["proc"] is existing_cache
+    assert app_context.pipeline.active_objects["proc"] == {
+        StepsName.DATA: "existing-data"
+    }
+    assert app_context.processes.running["proc"] is existing_status
+    assert app_context.processes.running["proc"] == {
+        "status": [{"name": "existing", "status": "finished"}]
+    }
 
 
 def test_prepare_pipeline_processes_deletes_existing_step_when_not_skipping(

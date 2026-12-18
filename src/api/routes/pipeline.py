@@ -62,11 +62,12 @@ def create_pipeline_blueprint(app, processes, pipeline, storage):
                 jsonify(
                     name=process,
                     language=config.get("language", "en"),
+                    input=config["input"],
                     config=config.get("config", {}),
                 ),
                 int(HTTPResponses.OK),
             )
-        except (OSError, KeyError, TypeError, AttributeError) as e:
+        except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
             logging.warning("Couldn't read configuration for '%s': %s", process, e)
         return jsonify(
             message=f"Couldn't find/read configuration for '{process}'."

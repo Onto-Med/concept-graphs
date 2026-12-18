@@ -50,6 +50,29 @@ def _flask_operations() -> set[tuple[str, str]]:
     }
 
 
+def test_process_response_contract_includes_nullable_durable_input():
+    spec = yaml.safe_load(Path("api/concept-graphs-api.yml").read_text())
+    schemas = spec["components"]["schemas"]
+    process = schemas["Process"]
+
+    assert set(process["required"]) == {"name", "input", "status"}
+    # In OpenAPI 3.0, nullable on a oneOf wrapper does not make referenced
+    # schemas nullable. Use a separate, explicitly null-only alternative.
+    assert process["properties"]["input"]["oneOf"] == [
+        {"$ref": "#/components/schemas/ServerInputBinding"},
+        {"$ref": "#/components/schemas/StoredZipInputBinding"},
+        {"type": "object", "nullable": True, "enum": [None]},
+    ]
+    assert schemas["ProcessesResponse"]["properties"]["processes"]["items"] == {
+        "$ref": "#/components/schemas/Process"
+    }
+    for path, schema in [("/processes", "ProcessesResponse"), ("/status", "Process")]:
+        response_schema = spec["paths"][path]["get"]["responses"]["200"]["content"][
+            "application/json"
+        ]["schema"]
+        assert response_schema == {"$ref": f"#/components/schemas/{schema}"}
+
+
 def test_documented_openapi_operations_are_implemented_by_flask_routes():
     spec = yaml.safe_load(Path("api/concept-graphs-api.yml").read_text())
     flask_operations = _flask_operations()

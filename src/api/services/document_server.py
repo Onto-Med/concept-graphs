@@ -71,7 +71,9 @@ def check_data_server(
     return False
 
 
-def check_es_source_for_id(document_hit: dict, other_id: str):
+def check_es_source_for_id(
+    document_hit: dict, other_id: str, data_source_id: str | None = None
+):
     _source = document_hit.get("_source")
     _other_id = False
     if isinstance(other_id, str):
@@ -80,14 +82,32 @@ def check_es_source_for_id(document_hit: dict, other_id: str):
     if _other_id:
         if _source.get(other_id, False):
             _id = _source.pop(other_id)
-            return _source | {"id": _id}
+            result = _source | {"id": _id}
         else:
-            return {"id": document_hit.get("_id", "")} | _source
-    return (
-        _source
-        if _source.get("id", False)
-        else {"id": document_hit.get("_id", "")} | _source
-    )
+            result = {"id": document_hit.get("_id", "")} | _source
+    else:
+        result = (
+            _source
+            if _source.get("id", False)
+            else {"id": document_hit.get("_id", "")} | _source
+        )
+
+    concrete_index = document_hit.get("_index")
+    document_id = document_hit.get("_id")
+    if data_source_id is not None:
+        if any(
+            value in (None, "")
+            for value in (data_source_id, concrete_index, document_id)
+        ):
+            raise ValueError(
+                "Document-server provenance requires non-empty dataSourceId, _index, and _id"
+            )
+        result["reference"] = {
+            "dataSourceId": data_source_id,
+            "index": concrete_index,
+            "documentId": document_id,
+        }
+    return result
 
 
 def is_skip_doc(
@@ -111,6 +131,7 @@ def get_documents_from_es_server(
     other_id: str = "id",
     doc_name_filter: list = None,
     inverse_filter: bool = False,
+    data_source_id: str | None = None,
 ):
     """Gets documents from a specified Elasticsearch server and index.
 
@@ -141,7 +162,7 @@ def get_documents_from_es_server(
             for document in _first_page.get("hits").get("hits"):
                 if _filter and is_skip_doc(document, doc_name_filter, inverse_filter):
                     continue
-                yield check_es_source_for_id(document, other_id)
+                yield check_es_source_for_id(document, other_id, data_source_id)
         else:
             _response = requests.post(
                 url=f"{url.rstrip('/')}:{port}/_search/scroll",
@@ -150,4 +171,4 @@ def get_documents_from_es_server(
             for document in _response.get("hits").get("hits"):
                 if _filter and is_skip_doc(document, doc_name_filter, inverse_filter):
                     continue
-                yield check_es_source_for_id(document, other_id)
+                yield check_es_source_for_id(document, other_id, data_source_id)

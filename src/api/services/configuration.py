@@ -10,6 +10,7 @@ from flask import request
 from werkzeug.datastructures import FileStorage
 from yaml.representer import RepresenterError
 
+from src.api.services.input_binding import read_process_binding
 from src.common.parsing import string_conformity
 from src.pipeline.base import BaseUtil
 from src.pipeline.status import StepsName
@@ -28,6 +29,7 @@ def read_config(
     config: dict | None = None,
     language: str | None = None,
     mode: str = "yaml",
+    persist: bool = True,
 ):
     _language = (
         config.get("language", language) if isinstance(config, dict) else language
@@ -55,17 +57,23 @@ def read_config(
         f"Parsed the following arguments for '{processor.process_name}':\n\t{processor.config}"
     )
 
+    if persist:
+        persist_config(processor, process_type, process_name, _language)
+    return process_name
+
+
+def persist_config(processor, process_type: str, process_name: str, language=None):
+    """Store a configured step after prerequisite durable state is published."""
     with pathlib.Path(
         pathlib.Path(processor._file_storage)
         / pathlib.Path(f"{process_name}_{process_type}_config.yaml")
     ).open("w") as config_save:
         try:
-            if _language is not None:
-                processor.config["language"] = _language
+            if language is not None:
+                processor.config["language"] = language
             yaml.safe_dump(processor.config, config_save)
         except RepresenterError:
             yaml.safe_dump(processor.serializable_config, config_save)
-    return process_name
 
 
 def load_configs(
@@ -110,6 +118,7 @@ def load_configs(
     else:
         _language = _language.most_common(1)[0][0]
     final_config["language"] = _language
+    final_config["input"] = read_process_binding(path_to_configs, process_name)
     return final_config
 
 

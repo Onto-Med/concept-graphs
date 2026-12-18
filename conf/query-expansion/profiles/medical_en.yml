@@ -1,11 +1,12 @@
+ontology: medical
 language_name: English
 schema_instruction: |
   Return valid JSON only.
   The JSON field names MUST remain exactly:
-  "candidates", "term", "category", "rationale".
+  "candidates", "term", "category", "rationale", "concepts", "relations".
   Do not translate or rename JSON field names.
   Schema:
-  {"candidates": [{"term": "...", "category": "...", "rationale": "..."}]}
+  {"candidates": [{"term": "...", "category": "...", "rationale": "..."}], "concepts": [{"id": "...", "label": "...", "category": "...", "terms": ["..."]}], "relations": [{"source_concept_id": "...", "relation": "...", "target_concept_id": "...", "confidence": 0.0}]}
   The output is validated as an ExpansionGeneration Pydantic model.
 prompt_template: |
   Generate medical query-expansion candidates for the provided term.
@@ -14,9 +15,12 @@ prompt_template: |
   Candidate language: {language_name} ({language})
   Limit per category: {limit_per_category}
   Allowed category IDs: {categories_json}
+  Allowed relations and category connections: {relations_json}
 
   Important instructions:
-  - Use exactly one of the allowed category IDs for each candidate.
+  - Use exactly one of the allowed category IDs for each candidate and concept.
+  - Use only listed relation IDs, and only between concepts with allowed source and target categories.
+  - Concept terms must be the original term or generated candidate terms.
   - Prefer candidates in the requested language.
   - Standard abbreviations, drug names, and international medical terms may remain unchanged.
   - The optional rationale field is a short LLM explanation, not source evidence.
@@ -33,3 +37,12 @@ category_descriptions:
   broader_term: Broader parent concepts.
   narrower_term: Narrower child concepts.
   related_term: Other clinically or semantically related terms.
+relation_descriptions:
+  equivalent_to: Concepts or terms are equivalent labels, variants, or abbreviations.
+  related_to: Concepts are clinically or semantically associated without a more specific relation.
+  may_indicate: A symptom, sign, or finding may indicate a diagnosis.
+  treated_by: A diagnosis or condition may be treated by a medication or procedure.
+  investigated_by: A symptom, sign, or finding may be investigated by a procedure or test.
+  confirmed_by: A diagnosis or condition may be confirmed by a procedure or test.
+  broader_than: The source concept is broader than the target concept.
+  narrower_than: The source concept is narrower than the target concept.

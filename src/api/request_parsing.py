@@ -14,6 +14,7 @@ class pipeline_json_config:
     language: str | None
     document_server: dict | None
     vectorstore_server: dict | None
+    input: object = None
     data: object = field(default_factory=Munch)
     embedding: object = field(default_factory=Munch)
     clustering: object = field(default_factory=Munch)
@@ -50,6 +51,7 @@ def parse_pipeline_config_json(response_json) -> pipeline_json_config:
                     "vector_store_server", config.get("vector-store_server", None)
                 ),
             ),
+            config.get("input", None),
             config.config.get("data", Munch()),
             config.config.get("embedding", Munch()),
             config.config.get("clustering", Munch()),
@@ -64,6 +66,7 @@ def parse_pipeline_config_json(response_json) -> pipeline_json_config:
             config.get("language", None),
             config.get("document_server", None),
             config.get("vectorstore_server", None),
+            config.get("input", None),
             Munch(),
             Munch(),
             Munch(),

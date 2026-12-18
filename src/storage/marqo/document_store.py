@@ -35,16 +35,25 @@ class MarqoDocumentStore(DocumentStore):
             return {}
         additional_info = self._additional_info(document, as_tuple)
         offsets = additional_info.get("offsets", [])
+        provenance = {
+            "id": document_obj.id,
+            "offsets": offsets[phrase_index] if phrase_index < len(offsets) else [],
+        }
+        for key in ("reference", "uploadReference", "doc_index"):
+            if additional_info.get(key) is not None:
+                provenance[key] = additional_info[key]
         return {
-            "documents": [
-                {
-                    "id": document_obj.id,
-                    "offsets": offsets[phrase_index]
-                    if phrase_index < len(offsets)
-                    else [],
-                }
-            ],
+            "documents": [provenance],
             "source": "document_addition",
+        }
+
+    @staticmethod
+    def _additional_info_for_phrase(additional_info: dict, phrase_index: int) -> dict:
+        """Select phrase metadata without indexing document-level provenance."""
+        document_level_keys = {"reference", "uploadReference", "doc_index"}
+        return {
+            key: value if key in document_level_keys else value[phrase_index]
+            for key, value in additional_info.items()
         }
 
     def _embedding_documents(
@@ -115,7 +124,7 @@ class MarqoDocumentStore(DocumentStore):
             if as_tuple:
                 _to_append = (
                     _to_append,
-                    {k: v[_id_tuple[2]] for k, v in document[1].items()},
+                    self._additional_info_for_phrase(document[1], _id_tuple[2]),
                 )
             _updated_docs.append(_to_append)
 
@@ -131,10 +140,9 @@ class MarqoDocumentStore(DocumentStore):
             (
                 (
                     {"_id": x.get("_id"), _field: x.get(_field, None)},
-                    {
-                        k: v[_stored.get("retained_idx")[i]]
-                        for k, v in document[1].items()
-                    },
+                    self._additional_info_for_phrase(
+                        document[1], _stored.get("retained_idx")[i]
+                    ),
                 )
                 if as_tuple
                 else {"_id": x.get("_id"), _field: x.get(_field, None)}

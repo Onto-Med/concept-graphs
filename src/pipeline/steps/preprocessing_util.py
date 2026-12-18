@@ -1,4 +1,4 @@
-import zipfile
+import uuid
 from collections.abc import Callable, Generator
 from pathlib import Path
 from types import GeneratorType
@@ -8,6 +8,11 @@ import yaml
 from dataclass_wizard import JSONSerializable
 from werkzeug.datastructures import FileStorage
 
+from src.api.services.upload_storage import (
+    UploadLimits,
+    UploadStorage,
+    UploadValidationError,
+)
 from src.common.parsing import get_bool_expression
 from src.common.spacy_utils import (
     NegspacyConfig,
@@ -64,21 +69,6 @@ class PreprocessingUtil(BaseUtil):
     def protected_kwargs(self) -> list[str]:
         return ["spacy_model"]
 
-    def _read_zip_content(self, zip_archive, labels) -> list[dict[str, str]]:
-        extension = self.config.get("file_extension", "txt")
-        return [
-            {
-                "name": Path(f.filename).stem,
-                "content": zip_archive.read(f.filename).decode(
-                    self.config.get("file_encoding", "utf-8")
-                ),
-                "label": labels.get(Path(f.filename).stem, None),
-            }
-            for f in zip_archive.filelist
-            if (not f.is_dir())
-            and (Path(f.filename).suffix.lstrip(".") == extension.lstrip("."))
-        ]
-
     def read_data(
         self,
         data: FileStorage | Path | Generator,
@@ -87,15 +77,10 @@ class PreprocessingUtil(BaseUtil):
     ):
         try:
             if isinstance(data, FileStorage):
-                archive_path = Path(self._file_storage / data.filename)
+                archive_path = Path(self._file_storage / f".upload-{uuid.uuid4().hex}")
                 data.save(archive_path)
             elif isinstance(data, Path):
-                archive_path = Path(self._file_storage / data.name)
-                if archive_path.exists():
-                    archive_path.unlink()
-                with archive_path.open(mode="xb") as target:
-                    target.write(data.read_bytes())
-                data.unlink()
+                archive_path = data
             elif isinstance(data, GeneratorType):
                 if replace_keys is not None:
 
@@ -116,9 +101,26 @@ class PreprocessingUtil(BaseUtil):
             else:
                 self.data = None
                 return
-            with zipfile.ZipFile(archive_path, mode="r") as archive:
-                self.data = self._read_zip_content(archive, self.labels)
-        except (OSError, zipfile.BadZipFile, UnicodeDecodeError, KeyError) as e:
+            limits = getattr(self, "upload_limits", None)
+            if not isinstance(limits, UploadLimits):
+                raise UploadValidationError("ZIP upload limits are not configured")
+            try:
+                upload_storage_dir = getattr(self, "upload_storage_dir", None)
+                if upload_storage_dir is None:
+                    raise UploadValidationError(
+                        "Durable upload storage is not configured"
+                    )
+                self.data = UploadStorage(upload_storage_dir).publish(
+                    archive_path,
+                    process_name=self.process_name,
+                    limits=limits,
+                    encoding=self.config.get("file_encoding", "utf-8"),
+                    extension=self.config.get("file_extension", "txt"),
+                    labels=self.labels,
+                )
+            finally:
+                archive_path.unlink(missing_ok=True)
+        except (OSError, UnicodeDecodeError, KeyError) as e:
             self._app.logger.error("Something went wrong with data file reading: %s", e)
 
     def read_labels(self, labels):
@@ -134,10 +136,17 @@ class PreprocessingUtil(BaseUtil):
                 )
                 return
             try:
-                base_labels = yaml.safe_load(labels.stream)
-            except (yaml.YAMLError, AttributeError, TypeError, UnicodeDecodeError) as e:
+                if isinstance(labels, Path):
+                    with labels.open("rb") as labels_stream:
+                        base_labels = yaml.safe_load(labels_stream)
+                else:
+                    base_labels = yaml.safe_load(labels.stream)
+            except (OSError, yaml.YAMLError, AttributeError, TypeError, UnicodeDecodeError) as e:
                 self._app.logger.error("Couldn't read labels file: %s", e)
-        self.labels = base_labels
+            finally:
+                if isinstance(labels, Path):
+                    labels.unlink(missing_ok=True)
+        self.labels = base_labels or {}
 
     def read_config(
         self,
@@ -147,6 +156,9 @@ class PreprocessingUtil(BaseUtil):
     ):
         _response = super().read_config(config, process_name, language)
         if _response is None:
+            for field_name, config_key in UploadLimits.CONFIG_KEYS.items():
+                self.config.pop(field_name, None)
+                self.config.pop(config_key, None)
             if language is not None and not self.config.get("spacy_model", False):
                 self.config["spacy_model"] = self.language_model_map.get(
                     language, self.default_model
