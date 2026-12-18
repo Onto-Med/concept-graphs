@@ -125,7 +125,9 @@ That context contains grouped runtime state for:
 
 ### Dockerfiles and Compose variants
 
-Run the examples from the repository root. Dockerfiles describe image builds; Compose files describe running containers. **None of the provided Compose files has a `build:` section**: they reference a versioned registry image, using the configured tag locally if available or pulling it as needed. See each file's `image:` setting for its tag. `docker compose build` / `up --build` therefore do not build this checkout.
+The [canonical NLP stack](docs/stack-compose.md) uses `docker-compose.stack.yml` with published API `ghcr.io/onto-med/concept-graphs/concept-graphs-api:1.3.0`, Neo4j, Elasticsearch and Marqo. It requires no checkout build; the historical full-stack snapshot is a migration reference only.
+
+Run the examples from the repository root. Dockerfiles describe image builds; Compose files describe running containers. **Active Compose files have no `build:` section**: they reference the versioned registry image, using the configured tag locally if available or pulling it as needed. The historical migration snapshot is excluded from this guidance. See each file's `image:` setting for its tag. `docker compose build` / `up --build` therefore do not build this checkout.
 
 | File | Purpose and use |
 |---|---|
@@ -1066,14 +1068,14 @@ uv run --no-sync pytest -q
 Synchronize project/API/Docker version references with:
 
 ```bash
-uv run --no-sync python -m src.scripts.set_version 1.2.0
+uv run --no-sync python -m src.scripts.set_version 1.3.0
 ```
 
 Preview or check without writing:
 
 ```bash
-uv run --no-sync python -m src.scripts.set_version 1.2.0 --dry-run
-uv run --no-sync python -m src.scripts.set_version 1.2.0 --check
+uv run --no-sync python -m src.scripts.set_version 1.3.0 --dry-run
+uv run --no-sync python -m src.scripts.set_version 1.3.0 --check
 ```
 
 ---

@@ -1,6 +1,6 @@
 [project]
 name = "concept-graphs"
-version = "1.2.0"
+version = "1.3.0"
 description = ""
 authors = [
     { name = "Franz Matthies", email = "franz.matthies@imise.uni-leipzig.de" },

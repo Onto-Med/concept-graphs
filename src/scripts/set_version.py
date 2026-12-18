@@ -1,8 +1,8 @@
 """Synchronize the project/API/Docker version references.
 
 Usage:
-    uv run --no-sync python -m src.scripts.set_version 1.2.0
-    uv run --no-sync python -m src.scripts.set_version 1.2.0 --check
+    uv run --no-sync python -m src.scripts.set_version 1.3.0
+    uv run --no-sync python -m src.scripts.set_version 1.3.0 --check
 
 The script intentionally updates only project-owned version locations and avoids
 blind global replacement so dependency versions in ``uv.lock`` stay untouched.
@@ -112,7 +112,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Synchronize project version references."
     )
-    parser.add_argument("version", help="Target version, e.g. 1.2.0")
+    parser.add_argument("version", help="Target version, e.g. 1.3.0")
     parser.add_argument(
         "--check",
         action="store_true",
@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if not VERSION_PATTERN.match(args.version):
         print(
-            f"Invalid version '{args.version}'. Expected semantic version like 1.2.0.",
+            f"Invalid version '{args.version}'. Expected semantic version like 1.3.0.",
             file=sys.stderr,
         )
         return 2

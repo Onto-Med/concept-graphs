@@ -27,7 +27,7 @@ This bundle documents the architecture, working model, and modules of the Concep
 
 # Operations
 
-* [Canonical NLP stack Compose](operations/stack-compose.md) - Single deployment definition from checkout, project isolation, bootstrap and endpoint configuration.
+* [Canonical NLP stack Compose](operations/stack-compose.md) - Single deployment definition using the published API release, project isolation, bootstrap and endpoint configuration.
 * [Full-stack Compose snapshot](operations/full-stack-compose.md) - Host-specific NLP migration snapshot, external volume ownership and validation boundaries.
 
 * [Artifacts and storage](operations/artifacts-and-storage.md) - Process directories, serialized artifacts, active objects, and cache loading.

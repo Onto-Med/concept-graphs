@@ -19,21 +19,21 @@ sources:
 
 # Current version
 
-The merged branch updates the project version to `1.1.2` in `pyproject.toml` and README Docker image examples.
+Current project/API version is `1.3.0`, synchronized in `VERSION`, `pyproject.toml`, the root package in `uv.lock`, OpenAPI and active registry-image Compose files. The canonical stack uses the user-reported published GHCR `1.3.0` image; no registry/image validation was performed for this update. Historical migration snapshots retain their original image references.
 
 # Script
 
 Use `src/scripts/set_version.py` to synchronize version references across project-owned files without blindly replacing dependency versions:
 
 ```bash
-uv run --no-sync python -m src.scripts.set_version 1.2.0
+uv run --no-sync python -m src.scripts.set_version 1.3.0
 ```
 
 Preview or check without writing:
 
 ```bash
-uv run --no-sync python -m src.scripts.set_version 1.2.0 --dry-run
-uv run --no-sync python -m src.scripts.set_version 1.2.0 --check
+uv run --no-sync python -m src.scripts.set_version 1.3.0 --dry-run
+uv run --no-sync python -m src.scripts.set_version 1.3.0 --check
 ```
 
 # Files considered by the script
