@@ -1,5 +1,13 @@
 # Bundle Update Log
 
+## RAG bulk-response validation (unreleased)
+* **RAG/API**: Validate Marqo dict/nested batch responses and all item statuses before successful submission logging. Rejections or missing/ambiguous results report safe counts/statuses/allowlisted codes, not document content or raw errors. Submission/verification exceptions now clear initializing/readiness and preserve a safe status error. Request batching and API schemas remain unchanged; no retries, refreshes or index/model configuration changes added.
+* **Validation/limits**: Generated mocked fixtures cover 64+27 batches, nested/server forms, mixed failures, ambiguous results, safe error handling and status lifecycle. Remote count-zero logs do not establish rejection versus visibility delay; SDK 3.18.0 uses `refresh=false` for client batches. Existing failed-thread retry guard remains a separately documented limitation.
+
+## RAG initialization GUI response rendering (unreleased)
+* **GUI**: Render decoded API string acknowledgements and error payloads as text instead of asking Streamlit to parse them as JSON source. Structured displays, API response shape, and HTTP-client decoding remain unchanged.
+* **Contract/validation**: Documented initialization versus readiness and restart registration semantics in the GUI/API modules. Local Flask responses passed through mocked requests/Streamlit cover async startup, existing filled store, pending thread, structured payloads, and string errors without indexing or remote access.
+
 ## DATA persistence / empty RAG cache fix (unreleased)
 * **Core/storage/RAG**: Preserve the live processed-document list when serializing the slim DATA pickle alongside its DocBin. Previously saving cleared the object later preferred by cache-first RAG loading, although phrase chunk sets and disk DocBin survived. Documented explicit hydration versus non-lazy access, safe operator-approved cold-cache recovery, and published-image caveats.
 * **Validation**: Added a generated blank-spaCy fixture covering slim pickle, hydrated cold load, retained warm-cache documents, provenance and RAG text/metadata/offsets. Focused persistence/provenance/splitter tests pass; no existing user artifacts or remote services were accessed.

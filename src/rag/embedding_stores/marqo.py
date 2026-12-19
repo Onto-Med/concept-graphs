@@ -1,9 +1,76 @@
+from collections import Counter
 from typing import Any
 
 from marqo import Client
 
 from src.rag.embedding_stores.base import ChunkEmbeddingStore
 from src.rag.marqo_rag_utils import ResultsFields
+
+
+class ChunkIndexingError(RuntimeError):
+    """Indexing failed or its bulk response did not confirm every chunk."""
+
+
+def _validate_add_documents_result(result: Any, expected_count: int) -> None:
+    """Validate SDK dict/client-/server-batched results without exposing content."""
+    accepted = rejected = reported = batch_errors = malformed = 0
+    failure_statuses: Counter = Counter()
+    error_codes: Counter = Counter()
+    # Only public, known error identifiers may leave the response boundary.
+    safe_codes = {
+        "invalid_argument", "invalid_field_name", "invalid_document_id",
+        "invalid_index_name", "index_not_found", "bad_request", "internal",
+        "backend_communication_error", "unsupported_operation",
+    }
+
+    def inspect(value: Any) -> None:
+        nonlocal accepted, rejected, reported, batch_errors, malformed
+        if isinstance(value, list):
+            if not value:
+                malformed += 1
+            for child in value:
+                inspect(child)
+            return
+        if not isinstance(value, dict):
+            malformed += 1
+            return
+        if value.get("errors") is True:
+            batch_errors += 1
+        elif "errors" in value and value["errors"] is not False:
+            malformed += 1
+        items = value.get("items")
+        if not isinstance(items, list):
+            malformed += 1
+            return
+        reported += len(items)
+        for item in items:
+            if not isinstance(item, dict):
+                malformed += 1
+                continue
+            status = item.get("status")
+            if type(status) is not int or not 100 <= status <= 599:
+                malformed += 1
+                continue
+            if 200 <= status < 300 and not item.get("error") and not item.get("code"):
+                accepted += 1
+            else:
+                rejected += 1
+                failure_statuses[status] += 1
+                code = item.get("code")
+                error_codes[code if isinstance(code, str) and code in safe_codes else "other_or_missing"] += 1
+
+    if result == [] and expected_count == 0:
+        return
+    inspect(result)
+    if accepted != expected_count or reported != expected_count or rejected or batch_errors or malformed:
+        unknown = max(expected_count - accepted - rejected, 0)
+        raise ChunkIndexingError(
+            "Marqo chunk indexing not confirmed: "
+            f"expected={expected_count} reported={reported} accepted={accepted} "
+            f"rejected={rejected} unknown={unknown} batch_errors={batch_errors} malformed={malformed} "
+            f"failure_statuses={dict(failure_statuses)} error_codes={dict(error_codes)}. "
+            "Check Marqo error logs and index settings; response messages and IDs omitted."
+        )
 
 
 class MarqoChunkEmbeddingStore(ChunkEmbeddingStore):
@@ -74,11 +141,12 @@ class MarqoChunkEmbeddingStore(ChunkEmbeddingStore):
         chunks: list[dict[str, Any]],
         # field: str = "text"
     ):
-        self._client.index(self._index_name).add_documents(
+        result = self._client.index(self._index_name).add_documents(
             documents=chunks,
             # tensor_fields=[field],
             client_batch_size=64,
         )
+        _validate_add_documents_result(result, expected_count=len(chunks))
 
     def get_chunks(
         self,

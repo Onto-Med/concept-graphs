@@ -33,6 +33,14 @@ sources:
 * `services/` contains route-adjacent business helpers for artifacts, configuration loading, document-server checks, pipeline query params, process deletion, and RAG vector-store initialization.
 * `pipeline_support/` decomposes `POST /pipeline` into parsing, vector-store normalization, document-server loading, step preparation, and thread/response handling.
 
+# RAG initialization and readiness contract
+
+`POST /rag/init?process=<process>&force=false` registers an in-memory per-process `ActiveRAG` (chatter/prompt plus vector store). It returns `application/json` **string values**: HTTP 200 `Starting initializing RAG component.` when asynchronous filling starts, HTTP 200 `Initialized RAG component.` when the existing store is filled, or HTTP 202 with a wait message when an initialization thread is already recorded as running. These are not object-shaped readiness responses. Parse/config/content-type failures likewise return JSON strings (HTTP 400).
+
+`GET /status/rag?process=<process>` is the RAG readiness endpoint. A registered component returns HTTP 200 with `active`, `name`, `error`, `initializing`, `vectorstore_filled`, `vectorstore_index`, and `vectorstore_document_count`. `active` requires both the in-memory ready flag and a nonempty vector store; store inspection failure makes it false with an error. An absent in-memory registration returns HTTP 404 with only `active: false`, `name`, and `error`; an existing persistent vector index alone does not register a component after restart. `/openapi` (used by the GUI connection check) is not a RAG readiness check.
+
+Filling loads DATA, splits chunk groups, prepares chunks, calls `add_chunks`, logs `Submitted ...`, checks nonempty store, then logs `Finished RAG indexing ... vectorstore_filled=True document_count=...` and marks ready. `Prepared ...` alone is not completion. The Marqo adapter now validates batch and per-item responses before `Submitted ...` is logged (64-item SDK batches unchanged). Rejected or ambiguous responses produce a safe aggregate error. Submission and subsequent verification exceptions clear readiness/initializing and store a sanitized error; raw SDK exception text is omitted. The status schema is unchanged. Readiness still additionally requires a nonempty store; an empty immediate stats result alone does not distinguish indexing rejection from visibility delay. Exceptions outside the bounded submission/verification handling remain a separate lifecycle concern.
+
 # Design notes
 
 The API layer generally delegates long-running or domain-heavy work to [Pipeline package](/modules/pipeline.md), [Core package](/modules/core.md), [RAG package](/modules/rag.md), [Query expansion package](/modules/query-expansion.md), and [Storage package](/modules/storage.md). Route functions should stay thin and should preserve the app-factory/context pattern.

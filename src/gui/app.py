@@ -81,12 +81,20 @@ def get_client() -> ConceptGraphsClient:
     return ConceptGraphsClient(st.session_state.api_base_url)
 
 
+def show_api_response(payload: Any) -> None:
+    """Display decoded API strings as text, not JSON source to parse again."""
+    if isinstance(payload, str):
+        st.text(payload)
+    else:
+        st.json(payload)
+
+
 def show_error(exc: Exception) -> None:
     if isinstance(exc, APIError):
         st.error(str(exc))
         if exc.payload:
             st.caption("Response payload")
-            st.json(exc.payload)
+            show_api_response(exc.payload)
     else:
         st.error(str(exc))
 
@@ -397,7 +405,7 @@ def rag_tab(process: str, language: str) -> None:
         if api_key:
             config["api_key"] = api_key
         try:
-            st.json(get_client().init_rag(process, config, force))
+            show_api_response(get_client().init_rag(process, config, force))
         except Exception as exc:
             show_error(exc)
     question = st.text_area("Question")

@@ -12,6 +12,7 @@ from src.common.parsing import string_conformity
 from src.pipeline.load_utils import FactoryLoader
 from src.pipeline.status import StepsName
 from src.rag.embedding_stores.base import ChunkEmbeddingStore
+from src.rag.embedding_stores.marqo import ChunkIndexingError
 from src.rag.text_splitters import PreprocessedSpacyTextSplitter
 
 
@@ -227,18 +228,27 @@ def fill_chunk_vectorstore(process: str, rag, storage, pipeline, **kwargs) -> bo
             _rag.mark_not_ready(error)
             return False
 
-        _rag.vectorstore.add_chunks(
-            chunks,
-            # _field,
-        )
-        logging.info(
-            "[fill_chunk_vectorstore] Submitted %s chunks to RAG index '%s'.",
-            len(chunks),
-            getattr(_rag.vectorstore, "index_name", f"{process}_rag"),
-        )
+        try:
+            _rag.vectorstore.add_chunks(chunks)
+            logging.info(
+                "[fill_chunk_vectorstore] Submitted %s chunks to RAG index '%s'.",
+                len(chunks),
+                getattr(_rag.vectorstore, "index_name", f"{process}_rag"),
+            )
 
-        if not _rag.vectorstore.is_filled():
-            error = f"RAG vector store for process '{process}' is still empty after filling."
+            if not _rag.vectorstore.is_filled():
+                error = f"RAG vector store for process '{process}' is still empty after filling."
+                logging.error("[fill_chunk_vectorstore] %s", error)
+                _rag.mark_not_ready(error)
+                return False
+            document_count = getattr(_rag.vectorstore, "document_count", lambda: "unknown")()
+        except Exception as exc:
+            # SDK/server exception messages may contain documents, URLs or credentials.
+            detail = str(exc) if isinstance(exc, ChunkIndexingError) else (
+                "Chunk submission or verification raised an exception; "
+                "details omitted. Check Marqo error logs and index settings."
+            )
+            error = f"RAG indexing failed for process '{process}': {detail}"
             logging.error("[fill_chunk_vectorstore] %s", error)
             _rag.mark_not_ready(error)
             return False
@@ -246,7 +256,7 @@ def fill_chunk_vectorstore(process: str, rag, storage, pipeline, **kwargs) -> bo
         logging.info(
             "[fill_chunk_vectorstore] Finished RAG indexing for process '%s'. vectorstore_filled=True document_count=%s",
             process,
-            getattr(_rag.vectorstore, "document_count", lambda: "unknown")(),
+            document_count,
         )
         _rag.mark_ready()
         return True
