@@ -34,7 +34,7 @@ sources:
 
 ## Data processing
 
-`DataProcessingFactory` loads or creates `DataProcessing` objects. Creation reads file-like or iterable document entries, runs a spaCy pipeline, attaches document metadata as spaCy extensions, extracts noun chunks, optionally filters negated chunks, tracks document/chunk mappings, and persists a pickle plus `.spacy` DocBin.[^data]
+`DataProcessingFactory` loads or creates `DataProcessing` objects. Creation reads file-like or iterable document entries, runs a spaCy pipeline, attaches document metadata as spaCy extensions, extracts noun chunks, optionally filters negated chunks, tracks document/chunk mappings, and persists a pickle plus `.spacy` DocBin. Saving omits processed spaCy documents from the pickle only; the returned live object retains them (also restored if pickling fails). `load()` hydrates the slim pickle from its DocBin through the `processed_docs` setter; the getter does not load files lazily.[^data]
 
 ## Embeddings
 

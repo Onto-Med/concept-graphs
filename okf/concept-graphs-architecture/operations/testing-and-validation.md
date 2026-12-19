@@ -45,6 +45,14 @@ Tests live under `test/`, outside the production package. Current groups include
 * `test/rag/` for RAG context, chatter, prompt, text-splitter, and Marqo utility behavior,
 * `test/storage/marqo/` for Marqo provenance behavior.
 
+# Focused DATA persistence / RAG regression
+
+```bash
+.venv/bin/python -m pytest -q test/core/test_data_persistence.py test/core/test_provenance.py test/rag/test_text_splitters.py
+```
+
+The persistence regression generates a tiny trusted artifact pair with blank spaCy and an annotated tokenizer (no model download). It verifies the pickle stays slim, cold loading hydrates the DocBin, warm cache retains documents, and both paths yield RAG text/metadata/offsets. Never substitute existing corpus/user pickle files for this fixture.
+
 # Tooling
 
 `pyproject.toml` configures Python `>=3.11,<3.12`, `uv`, pytest `pythonpath = ["."]`, and Ruff formatting/linting with rule groups `E`, `F`, `I`, and `UP`. The merged branch reports `66 passed` in `STATUS.md`.[^pyproject]

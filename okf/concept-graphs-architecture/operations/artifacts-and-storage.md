@@ -54,10 +54,16 @@ Route handlers prefer active objects when available and fall back to `FactoryLoa
 
 `FactoryLoader` reconstructs object relationships when loading:
 
-* data loads from pickle plus `.spacy` DocBin,
+* data loads from a slim pickle (no processed spaCy documents) plus `.spacy` DocBin; `DataProcessingFactory.load()` explicitly hydrates `processed_docs`, whose getter is not a lazy disk loader,
 * embeddings reattach data processing objects,
 * clusters reattach embeddings,
 * graphs load as a list of NetworkX graphs.[^loader]
+
+# Empty RAG documents despite saved data
+
+Pre-fix preprocessing persistence cleared the returned object's `_processed_docs` list after writing the DocBin. `BaseUtil` then cached that emptied object. Phrase chunk sets remained present, so embedding/clustering/graph steps could still succeed, while RAG's cache-first DATA lookup produced no chunks. The fix preserves the live list while keeping the on-disk pickle slim; no artifact-format migration is required. A nonzero file size alone cannot prove the remote sidecar contains usable documents.
+
+For an already affected live cache, an operator-approved process restart can clear the cache and let RAG reload the existing trusted pickle/DocBin pair through the supported loader; do not rerun preprocessing merely to clear the cache on an unfixed release. This is a recovery option, not an instruction to restart automatically: it interrupts in-flight jobs and needs the configured spaCy model available. If cold loading still reports zero documents, obtain counts for the selected process/cache/view and sidecar from a trusted operator before changing anything. Do not delete artifacts/indexes, force initialization, or unpickle unknown user artifacts for diagnosis. The local fix is not included in an already published `1.3.0` image.
 
 # Vector-store artifacts
 

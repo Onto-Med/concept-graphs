@@ -1,8 +1,8 @@
 """Synchronize the project/API/Docker version references.
 
 Usage:
-    uv run --no-sync python -m src.scripts.set_version 1.3.0
-    uv run --no-sync python -m src.scripts.set_version 1.3.0 --check
+    uv run --no-sync python -m src.scripts.set_version 1.3.1
+    uv run --no-sync python -m src.scripts.set_version 1.3.1 --check
 
 The script intentionally updates only project-owned version locations and avoids
 blind global replacement so dependency versions in ``uv.lock`` stay untouched.

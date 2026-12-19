@@ -19,7 +19,7 @@ sources:
 
 # Current version
 
-Current project/API version is `1.3.0`, synchronized in `VERSION`, `pyproject.toml`, the root package in `uv.lock`, OpenAPI and active registry-image Compose files. The canonical stack uses the user-reported published GHCR `1.3.0` image; no registry/image validation was performed for this update. Historical migration snapshots retain their original image references.
+Current project/API version is `1.3.0`, synchronized in `VERSION`, `pyproject.toml`, the root package in `uv.lock`, OpenAPI and active registry-image Compose files.
 
 # Script
 

@@ -194,9 +194,14 @@ class DataProcessingFactory:
                 docs=_data_processing._processed_docs, store_user_data=True
             )
             doc_bin.to_disk(final_cache.with_suffix(".spacy"))
-            _data_processing._processed_docs.clear()
-            # DocBin end
-            save_pickle(_data_processing, final_cache)
+            # Keep the returned/cached object hydrated; only the pickle omits
+            # documents because they are persisted separately in the DocBin.
+            processed_docs = _data_processing._processed_docs
+            _data_processing._processed_docs = []
+            try:
+                save_pickle(_data_processing, final_cache)
+            finally:
+                _data_processing._processed_docs = processed_docs
         return _data_processing
 
     class DataProcessing:

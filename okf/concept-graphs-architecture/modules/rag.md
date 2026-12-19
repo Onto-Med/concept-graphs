@@ -44,6 +44,8 @@ sources:
 
 `POST /rag/init` parses RAG config, creates or reuses a Marqo-backed chunk vector store named `<process>_rag`, initializes the configured chatter, resolves a prompt profile, and starts a background fill task when the chunk store is empty or force-reinitialized.[^routes]
 
+The fill service uses `FactoryLoader.with_active_objects(..., StepsName.DATA)`: an existing process DATA cache entry wins over disk. Processed spaCy documents must therefore remain hydrated after preprocessing persistence. The splitter consumes their `.text` and metadata/offset extensions; it does not read raw input dictionaries' `content` fields. Chunk records sent to the store use `text`.
+
 `GET/POST /rag/question` requires a ready active RAG component. It retrieves chunks for the question, optionally filters by document ids, extracts highlighted source text, invokes the RAG chain, and returns an answer plus source metadata JSON.[^routes]
 
 # Prompt profiles
