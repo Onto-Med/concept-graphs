@@ -110,15 +110,61 @@ def initialize_chunk_vectorstore(
     return chunk_store
 
 
+def _exception_class_name(exc: BaseException) -> str:
+    name = type(exc).__name__
+    if name.isascii() and name.isidentifier() and len(name) <= 80:
+        return name
+    return "Exception"
+
+
+def _exception_cause_metadata(exc: BaseException) -> str:
+    """Only bounded type names/errno; never stringify exceptions or their args."""
+    pending = [exc]
+    seen = {id(exc)}
+    classes = [_exception_class_name(exc)]
+    first_errno = None
+    argument_links = 0
+    for current in pending:  # At most seven distinct exception objects, including exc.
+        attributes = BaseException.__dict__["__dict__"].__get__(current)
+        number = (
+            OSError.errno.__get__(current)
+            if issubclass(type(current), OSError)
+            else dict.get(attributes, "errno")
+        )
+        if first_errno is None and type(number) is int and 1 <= number <= 65535:
+            first_errno = number
+        name = _exception_class_name(current)
+        if name not in classes:
+            classes.append(name)
+        # Built-in descriptors/instance dict avoid custom exception properties.
+        children = [
+            BaseException.__cause__.__get__(current),
+            BaseException.__context__.__get__(current),
+            dict.get(attributes, "reason"),
+        ]
+        arguments = BaseException.args.__get__(current)
+        for argument in tuple.__getitem__(arguments, slice(4)):
+            if issubclass(type(argument), BaseException) and argument_links < 4:
+                children.append(argument)
+                argument_links += 1
+        for child in children:
+            if len(pending) == 7:
+                break
+            if issubclass(type(child), BaseException) and id(child) not in seen:
+                seen.add(id(child))
+                pending.append(child)
+    detail = f" cause_classes={'>'.join(classes[1:])}" if len(classes) > 1 else ""
+    if first_errno is not None:
+        detail += f" errno={first_errno}"
+    return detail
+
+
 def _failure_detail(exc: Exception) -> str:
     if isinstance(exc, ProvenanceError):
         return "RAG provenance/index contract incompatible; complete valid retained references and compatible settings are required."
     if isinstance(exc, ChunkIndexingError):
         return str(exc)
-    exception_class = type(exc).__name__
-    if not (exception_class.isascii() and exception_class.isidentifier() and len(exception_class) <= 80):
-        exception_class = "Exception"
-    detail = f"exception_class={exception_class}"
+    detail = f"exception_class={_exception_class_name(exc)}"
     status = getattr(exc, "status_code", None)
     if status is None:
         status = getattr(getattr(exc, "response", None), "status_code", None)
@@ -131,7 +177,10 @@ def _failure_detail(exc: Exception) -> str:
         "response_not_in_json_format", "unhandled_error",
     }:
         detail += f" code={code}"
-    return detail + "; details omitted. Check Marqo error logs and index settings."
+    return (
+        detail + _exception_cause_metadata(exc)
+        + "; details omitted. Check Marqo error logs and index settings."
+    )
 
 
 def fill_chunk_vectorstore(process: str, rag, storage, pipeline, **kwargs) -> bool:
