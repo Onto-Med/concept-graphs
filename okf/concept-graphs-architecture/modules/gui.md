@@ -27,6 +27,12 @@ The GUI is organized into four tabs:
 3. **RAG**: initialize `/rag/init` with session-only provider credentials/configuration and ask `/rag/question` with optional document filters.
 4. **Query Expansion**: send `/query-expansion` requests with LLM provider settings, session-only API key headers, API-backed domain profile selection via `GET /query-expansion/profiles`, category selection from the selected profile, backend-neutral relation selection, per-relation mini-ontology controls for source categories, target categories, and descriptions, optional local grounding source configurations, request preview, and separated result views for expansions, concepts, relations, and raw JSON.
 
+# API response rendering
+
+`POST /rag/init` returns a JSON string, not an object. The HTTP client decodes it once into a Python string; the RAG initialization display uses `st.text`, not `st.json` (which treats strings as JSON source). Structured payloads still use `st.json`. API error payloads use the same string/structured distinction. The API shape and client decoding contract are unchanged.
+
+The initialization message acknowledges startup, not indexing completion. Check `GET /status/rag?process=<process>` for readiness; the sidebar API connection check only requests `/openapi` and does not establish RAG readiness. Local regression coverage: `.venv/bin/python -m pytest -q test/gui/test_rag_response_display.py` (mocked indexing/HTTP/Streamlit, no remote access).
+
 # Runtime assumptions
 
 The Flask API must be running separately. The Streamlit sidebar stores a configurable API base URL, process name, language, process listing, stop, and delete controls. Provider API keys are entered as password fields and only used for the active Streamlit session/request.

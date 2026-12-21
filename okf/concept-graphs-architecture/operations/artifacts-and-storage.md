@@ -54,10 +54,22 @@ Route handlers prefer active objects when available and fall back to `FactoryLoa
 
 `FactoryLoader` reconstructs object relationships when loading:
 
-* data loads from pickle plus `.spacy` DocBin,
+* data loads from a slim pickle (no processed spaCy documents) plus `.spacy` DocBin; `DataProcessingFactory.load()` explicitly hydrates `processed_docs`, whose getter is not a lazy disk loader,
 * embeddings reattach data processing objects,
 * clusters reattach embeddings,
 * graphs load as a list of NetworkX graphs.[^loader]
+
+# Empty RAG documents despite saved data
+
+Pre-fix preprocessing persistence cleared the returned object's `_processed_docs` list after writing the DocBin. `BaseUtil` then cached that emptied object. Phrase chunk sets remained present, so embedding/clustering/graph steps could still succeed, while RAG's cache-first DATA lookup produced no chunks. The fix preserves the live list while keeping the on-disk pickle slim; no artifact-format migration is required. A nonzero file size alone cannot prove the remote sidecar contains usable documents.
+
+For an already affected live cache, an operator-approved process restart can clear the cache and let RAG reload the existing trusted pickle/DocBin pair through the supported loader; do not rerun preprocessing merely to clear the cache on an unfixed release. This is a recovery option, not an instruction to restart automatically: it interrupts in-flight jobs and needs the configured spaCy model available. If cold loading still reports zero documents, obtain counts for the selected process/cache/view and sidecar from a trusted operator before changing anything. Do not delete artifacts/indexes, force initialization, or unpickle unknown user artifacts for diagnosis. The local fix is not included in an already published `1.3.0` image.
+
+# RAG completion record
+
+`tmp/<process>/rag-index-state.json` records schema version, incomplete/failed/complete state, a fingerprint, and expected chunk document count. Atomic same-directory replacement fsyncs both file and directory; temporary files are cleaned on failure. The fingerprint binds store endpoint/index, selected/actual settings, splitter config, and DATA pickle/DocBin size plus mtime_ns. Only hashes/count/state are stored, not URLs, credentials, chatter/API config, IDs, documents or vectors. The DATA pair must exist; it is only statted for identity, not read/unpickled by the marker helper.
+
+Missing/corrupt/mismatched evidence never adopts a nonempty index as ready. Legacy completed indexes without evidence are **unverified** and require an operator's explicit rebuild decision; there is no automatic migration or count-only adoption. A caller-requested force invalidates readiness/evidence before a single worker reset. Failed markers remain noncomplete even if Marqo writes a partial batch after a client exception. Do not remove the marker or force/rebuild indexes as a diagnostic workaround; deployments must independently receive the code update.
 
 # Vector-store artifacts
 

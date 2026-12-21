@@ -3,7 +3,7 @@
 import json
 import logging
 from operator import itemgetter
-from time import sleep
+from threading import RLock
 
 from flask import Blueprint, jsonify, request
 
@@ -11,6 +11,7 @@ from src.api.context import ActiveRAG
 from src.api.request_parsing import get_doc_ids, parse_rag_config_json
 from src.api.responses import HTTPResponses
 from src.api.services.rag_vectorstore import (
+    _failure_detail,
     fill_chunk_vectorstore,
     initialize_chunk_vectorstore,
 )
@@ -19,6 +20,7 @@ from src.common.parsing import (
     string_conformity,
 )
 from src.common.threads import StoppableThread
+from src.rag.index_state import IndexState, marker_path, write_marker
 from src.rag.marqo_rag_utils import extract_text_from_highlights
 from src.rag.rag import RAG, no_source_answer
 
@@ -26,9 +28,14 @@ from src.rag.rag import RAG, no_source_answer
 def create_rag_blueprint(rag, processes, storage, pipeline):
     """Create the blueprint for RAG initialization and question routes."""
     blueprint = Blueprint("rag_routes", __name__)
+    init_lock = RLock()  # Serialize guard/registration/start within this API process.
 
     @blueprint.route("/rag/init", methods=["POST"])
     def init_rag():
+        with init_lock:
+            return _init_rag()
+
+    def _init_rag():
         if request.method == "POST":
             if request.headers.get("Content-Type") == "application/json":
                 process = string_conformity(request.args.get("process", "default"))
@@ -40,45 +47,81 @@ def create_rag_blueprint(rag, processes, storage, pipeline):
                     )
 
                 rag_thread_id = f"rag_fill_vectorstore_{process}"
-                if init_thread := processes.threads.get(rag_thread_id, None):
-                    if not init_thread.return_value:
-                        return jsonify(
-                            f"There already seems to be an initialization thread running for process {process}. Please wait for it to finish."
-                        ), int(HTTPResponses.ACCEPTED)
-                vector_store = initialize_chunk_vectorstore(
-                    process, config.vectorstore_server, force_init=force_init
-                )
-                chatter = config.chatter.pop(
-                    "chatter", "src.rag.chatters.blablador.BlabladorChatter"
-                )
-                rag.active_by_process[process] = ActiveRAG(
-                    rag=RAG.with_chatter(
-                        api_key=config.api_key,
-                        chatter=chatter,
-                        language=config.language,
-                        **config.chatter,
-                    ).with_prompt(
-                        lang=config.language,
-                        prompt_template_config=config.prompt_template,
-                    ),
-                    vectorstore=vector_store,
-                    process=process,
-                )
-                if (not vector_store.is_filled()) or force_init:
-                    rag_init_thread = StoppableThread(
-                        target_args=(process, rag, storage, pipeline),
-                        group=None,
-                        target=fill_chunk_vectorstore,
-                        name=None,
+                init_thread = processes.threads.get(rag_thread_id)
+                if init_thread is not None and init_thread.is_alive():
+                    return jsonify(
+                        f"There already seems to be an initialization thread running for process {process}. Please wait for it to finish."
+                    ), int(HTTPResponses.ACCEPTED)
+                previous = rag.active_by_process.get(process)
+                if previous is not None:
+                    previous.mark_not_ready()
+                invalidated = False
+                try:
+                    if force_init:
+                        # Invalidate even if store construction/reset subsequently fails.
+                        write_marker(marker_path(storage, process), "incomplete")
+                        invalidated = True
+                    vector_store = initialize_chunk_vectorstore(
+                        process, config.vectorstore_server, force_init=force_init
                     )
-                    rag_init_thread.start()
-                    sleep(1.0)
-                    processes.threads[rag_thread_id] = rag_init_thread
-                    return jsonify("Starting initializing RAG component."), int(
-                        HTTPResponses.OK
+                    active = ActiveRAG(rag=None, vectorstore=vector_store, process=process)
+                    rag.active_by_process[process] = active
+                    count = vector_store.document_count()
+                    if type(count) is not int or count < 0:
+                        raise ValueError("Invalid chunk document count")
+                    state = None
+                    verified = False
+                    if count > 0 and not force_init:
+                        try:
+                            state = IndexState(storage, process, vector_store)
+                            verified = state.matches_complete(count)
+                        except Exception:
+                            pass  # Missing/unreadable evidence is never proof of completion.
+                    if count > 0 and not force_init and not verified:
+                        error = (
+                            "RAG index is nonempty but completion is unverified. "
+                            "An explicit force/rebuild decision is required; this request made no index changes."
+                        )
+                        active.mark_not_ready(error)
+                        return jsonify(error), int(HTTPResponses.CONFLICT)
+                    if state is None:
+                        state = IndexState(storage, process, vector_store)
+                    chatter = config.chatter.pop(
+                        "chatter", "src.rag.chatters.blablador.BlabladorChatter"
                     )
-                rag.active_by_process[process].mark_ready()
-                return jsonify("Initialized RAG component."), int(HTTPResponses.OK)
+                    active.rag = RAG.with_chatter(
+                        api_key=config.api_key, chatter=chatter,
+                        language=config.language, **config.chatter,
+                    ).with_prompt(lang=config.language, prompt_template_config=config.prompt_template)
+                    if count == 0 or force_init:
+                        state.write("incomplete")
+                        invalidated = True
+                        rag_init_thread = StoppableThread(
+                            target_args=(process, rag, storage, pipeline),
+                            target_kwargs={"reset_index": force_init},
+                            group=None, target=fill_chunk_vectorstore, name=None,
+                        )
+                        processes.threads[rag_thread_id] = rag_init_thread
+                        try:
+                            rag_init_thread.start()
+                        except Exception:
+                            processes.threads.pop(rag_thread_id, None)
+                            raise
+                        return jsonify("Starting initializing RAG component."), int(HTTPResponses.OK)
+                    active.mark_ready()
+                    return jsonify("Initialized RAG component."), int(HTTPResponses.OK)
+                except Exception as exc:
+                    error = f"RAG initialization failed: {_failure_detail(exc)}"
+                    active = rag.active_by_process.get(process)
+                    if active is not None:
+                        active.mark_not_ready(error)
+                    if invalidated:
+                        try:
+                            write_marker(marker_path(storage, process), "failed")
+                        except OSError:
+                            pass  # No reset/upsert precedes a successful incomplete write.
+                    logging.error("%s", error)
+                    return jsonify(error), int(HTTPResponses.INTERNAL_SERVER_ERROR)
             return jsonify(
                 f"Wrong content type '{request.headers.get('Content-Type')}'; need 'application/json'"
             ), int(HTTPResponses.BAD_REQUEST)
