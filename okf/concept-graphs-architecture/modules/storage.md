@@ -45,6 +45,10 @@ These classes back phrase embeddings, graph-cluster metadata, and document-addit
 
 `ConceptGraphIntegrationFactory.create()` walks generated NetworkX graphs, collects `graph_cluster` membership per phrase/node id, and updates matching entries in an `EmbeddingStore`.[^integration]
 
+# Exact RAG chunk format (v2)
+
+The separate RAG adapter stores flat exact provenance fields and derived source keys alongside existing chunk/name/text fields; no nested reference blobs are required. Selected/custom **and actual** structured settings must support required field types, sourcekey filtering and text lexical/tensor retrieval. Force preserves selected custom settings. Completion evidence explicitly versions the provenance/grouping format and binding; all v1 markers are incompatible, even with unchanged settings. Nonempty old/mixed indices require an operator-approved explicit RAG rebuild, not adoption/migration/reset from count alone. Existing bulk-item, exact-count, liveness, durable-failure and reset-order guards remain. Phrase/document/embedding/cluster/graph formats are unchanged. See [RAG package](/modules/rag.md) for filter documentation/version limitations and single bounded ranked retrieval.
+
 # Related concepts
 
 * [Pipeline package](/modules/pipeline.md) uses storage during embedding, integration, and document add/delete.

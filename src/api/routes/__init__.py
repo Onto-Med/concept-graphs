@@ -52,5 +52,5 @@ def register_routes(app_context):
     )
     app_context.app.register_blueprint(create_query_expansion_blueprint())
     app_context.app.register_blueprint(
-        create_status_blueprint(app_context.app, app_context.rag)
+        create_status_blueprint(app_context.app, app_context.rag, app_context.storage)
     )

@@ -27,6 +27,9 @@ class Store:
         self.reset = Mock(side_effect=self._reset)
         self.upsert = Mock(side_effect=self._upsert)
 
+    def validate_contract(self):
+        pass
+
     def completion_identity(self):
         return store_identity(self.endpoint, self.index_name, self.requested_settings, self.settings)
 
@@ -60,14 +63,14 @@ def setup(monkeypatch, tmp_path):
     rag = SimpleNamespace(active_by_process={})
     processes = SimpleNamespace(threads={})
     pipeline = SimpleNamespace(active_objects={})
-    prepared = SimpleNamespace(count=91)
+    prepared = SimpleNamespace(count=91, metadata={"doc_id": "private-id", "doc_index": 0})
 
     class Splitter:
         def __init__(self, chunk_size=400, chunk_overlap=100):
             pass
 
         def split_preprocessed_sentences(self, documents, **kwargs):
-            return [(["private document SECRET"] * prepared.count, {"doc_id": "private-id"})]
+            return [(["private document SECRET"] * prepared.count, prepared.metadata)]
 
     monkeypatch.setattr(service, "PreprocessedSpacyTextSplitter", Splitter)
     monkeypatch.setattr(service.FactoryLoader, "with_active_objects", Mock(return_value=SimpleNamespace(processed_docs=[object()])))
@@ -93,7 +96,7 @@ def setup(monkeypatch, tmp_path):
     def client():
         app = Flask(__name__)
         app.register_blueprint(routes.create_rag_blueprint(rag, processes, storage, pipeline))
-        app.register_blueprint(create_status_blueprint(app, rag))
+        app.register_blueprint(create_status_blueprint(app, rag, storage))
         return app.test_client()
 
     return SimpleNamespace(
@@ -158,7 +161,7 @@ def test_nonempty_unverified_is_refused_without_mutation(setup, marker):
     assert state["active"] is False and state["vectorstore_filled"] is True
     assert state["initializing"] is False
     assert "unverified" in state["error"]
-    assert s.client().get("/rag/question?process=basic_nlp&q=test").status_code == 404
+    assert s.client().get("/rag/question?process=basic_nlp&q=test").status_code == 409
 
 
 @pytest.mark.parametrize("change", ["endpoint", "index", "settings", "artifact", "count"])
@@ -368,3 +371,35 @@ def test_thread_start_failure_leaves_failed_not_pending(setup, monkeypatch):
     assert status(s)["active"] is False
     assert not status(s)["initializing"]
     assert json.loads(s.path.read_text())["state"] == "failed"
+
+
+@pytest.mark.parametrize("metadata", [{"doc_index": 0}, {"reference": {}},
+    {"reference": {"dataSourceId": "foreign", "index": "concrete", "documentId": "d"}}])
+def test_server_initialization_requires_complete_bound_retained_provenance(setup, metadata):
+    s = setup
+    (s.directory / "input.json").write_text(json.dumps({"kind": "server", "dataSourceId": "source", "index": "alias"}))
+    s.prepared.metadata = metadata
+    assert init(s).status_code == 200  # async acknowledgment only
+    state = status(s)
+    assert state["active"] is False and state["supportsExactDocumentScope"] is False
+    assert "complete valid retained references" in state["error"]
+    assert json.loads(s.path.read_text())["state"] == "failed"
+    s.store.upsert.assert_not_called()
+
+
+def test_v1_nonempty_refusal_preserves_marker_then_explicit_force_rebuild(setup):
+    s = setup
+    s.store.count = 91
+    state = IndexState(s.storage, "basic_nlp", s.store)
+    state.write("complete", 91)
+    record = json.loads(s.path.read_text())
+    record["version"] = 1
+    s.path.write_text(json.dumps(record))
+    before = s.path.read_bytes()
+    assert init(s).status_code == 409 and s.path.read_bytes() == before
+    s.store.reset.assert_not_called()
+    s.store.upsert.assert_not_called()
+    assert init(s, force=True).status_code == 200
+    assert status(s)["active"] is True
+    assert json.loads(s.path.read_text())["version"] == 2
+    s.store.reset.assert_called_once()

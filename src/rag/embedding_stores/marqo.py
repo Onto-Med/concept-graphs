@@ -1,3 +1,4 @@
+import re
 from collections import Counter
 from typing import Any
 
@@ -6,6 +7,7 @@ from marqo import Client
 from src.rag.embedding_stores.base import ChunkEmbeddingStore
 from src.rag.index_state import store_identity
 from src.rag.marqo_rag_utils import ResultsFields
+from src.rag.provenance import MAX_REFERENCES, RETRIEVAL_LIMIT, validate_index_settings
 
 
 class ChunkIndexingError(RuntimeError):
@@ -99,6 +101,10 @@ class MarqoChunkEmbeddingStore(ChunkEmbeddingStore):
             self._client.index(self._index_name).get_settings(),
         )
 
+    def validate_contract(self) -> None:
+        validate_index_settings(self._config)
+        validate_index_settings(self._client.index(self._index_name).get_settings())
+
     def document_count(self) -> int:
         return self._client.index(self._index_name).get_stats()["numberOfDocuments"]
 
@@ -126,6 +132,7 @@ class MarqoChunkEmbeddingStore(ChunkEmbeddingStore):
     ) -> "MarqoChunkEmbeddingStore":
         if index_settings is None:
             index_settings = {}
+        validate_index_settings(index_settings)
         _store = cls(index_name, url, port, index_settings)
         if not _store._has_index():
             _store._init_index()
@@ -164,46 +171,32 @@ class MarqoChunkEmbeddingStore(ChunkEmbeddingStore):
         filter_by: dict[str, list[str]] | None = None,
         limit: int = 10,
     ) -> list[Any]:
-        # ToDo: right now only filter on one field is allowed!
-        filter_by = (
-            None if ((filter_by is None) or (len(filter_by) == 0)) else filter_by
-        )
-        filter_str = (
-            None
-            if filter_by is None
-            else (
-                f"{list(filter_by.keys())[0]} IN ({', '.join(filter_by.get(list(filter_by.keys())[0]))})"
-            )
-        )
-        _search_kwargs = {
-            "search_method": "HYBRID",
-            "limit": limit,
+        if type(limit) is not int or not 1 <= limit <= RETRIEVAL_LIMIT:
+            raise ValueError("Invalid server retrieval bound")
+        search_kwargs = {
+            "search_method": "HYBRID", "limit": limit,
             "hybrid_parameters": {"alpha": 0.6},
-            # "language": , #Todo?
         }
-        if filter_by is None:
-            return (
-                self._client.index(self._index_name)
-                .search(question, **_search_kwargs)
-                .get(ResultsFields.hits, [])
-            )
-        else:
-            result = []
-            _offset = 0
-            loop_control = 0
-            while True:
-                result.extend(
-                    self._client.index(self._index_name)
-                    .search(
-                        question,
-                        offset=_offset,
-                        filter_string=filter_str,
-                        **_search_kwargs,
-                    )
-                    .get(ResultsFields.hits, [])
-                )
-                _offset += 1
-                loop_control += 1
-                if len(result) >= limit or loop_control >= limit:
-                    break
-            return result
+        if filter_by is not None:
+            if not isinstance(filter_by, dict) or set(filter_by) != {"sourcekey"}:
+                raise ValueError("Only exact sourcekey filtering is supported")
+            keys = filter_by["sourcekey"]
+            if not isinstance(keys, list) or len(keys) > MAX_REFERENCES or any(
+                not isinstance(key, str) or re.fullmatch(r"[0-9a-f]{64}", key) is None for key in keys
+            ):
+                raise ValueError("Invalid exact source keys")
+            if not keys:
+                return []
+            # Official Marqo DSL: field:value equality, uppercase OR, grouped clauses.
+            # https://docs.marqo.ai/other-resources/guides/filter-dsl/
+            # Current docs, not a version-specific/live 2.24.4 interoperability proof.
+            expression = "(" + " OR ".join(f"sourcekey:{key}" for key in dict.fromkeys(keys)) + ")"
+            if len(expression.encode()) > 1024 * 1024:
+                raise ValueError("Exact source filter exceeds local size limit")
+            search_kwargs["filter_string"] = expression
+        # One bounded ranked search; never paginate overlapping offsets or retry unrestricted.
+        result = self._client.index(self._index_name).search(question, **search_kwargs)
+        hits = result.get(ResultsFields.hits)
+        if not isinstance(hits, list) or len(hits) > limit:
+            raise ValueError("Invalid bounded search response")
+        return hits

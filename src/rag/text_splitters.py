@@ -61,6 +61,7 @@ class PreprocessedSpacyTextSplitter(TextSplitter):
         sentences: Iterable[Doc],
         doc_metadata_key: str,
         keep_metadata: list[str] | None = None,
+        grouping_identity=None,
     ) -> Generator[list[str] | tuple[list[str], dict], None, None]:
         docs = []
         current_doc_id = None
@@ -80,7 +81,10 @@ class PreprocessedSpacyTextSplitter(TextSplitter):
             return chunks, meta_data
 
         for sentence in sentences:
-            doc_id = getattr(getattr(sentence, "_", {}), doc_metadata_key, None)
+            doc_id = (
+                grouping_identity(sentence) if grouping_identity is not None
+                else getattr(getattr(sentence, "_", {}), doc_metadata_key, None)
+            )
             if not doc_id:
                 if not warned_once:
                     logging.warning(

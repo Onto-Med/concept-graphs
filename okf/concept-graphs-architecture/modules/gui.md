@@ -24,7 +24,7 @@ The GUI is organized into four tabs:
 
 1. **Pipeline**: load default or process-specific pipeline configuration, edit the advanced JSON payload, choose document-server or ZIP-upload input, start `/pipeline`, and poll `/status` with a progress bar inferred from pipeline step statuses.
 2. **Graphs**: inspect `/graph/statistics`, load individual `/graph/{id}` payloads, render a local NetworkX/SVG overview, or display the API's `draw=true` interactive HTML response.
-3. **RAG**: initialize `/rag/init` with session-only provider credentials/configuration and ask `/rag/question` with optional document filters.
+3. **RAG**: initialize `/rag/init` with session-only provider credentials/configuration and ask `/rag/question` with explicit corpus or exact document-reference scope. Documents submission requires active local exact-scope capability, never falls back to corpus, and preserves `[]` as no sources.
 4. **Query Expansion**: send `/query-expansion` requests with LLM provider settings, session-only API key headers, API-backed domain profile selection via `GET /query-expansion/profiles`, category selection from the selected profile, backend-neutral relation selection, per-relation mini-ontology controls for source categories, target categories, and descriptions, optional local grounding source configurations, request preview, and separated result views for expansions, concepts, relations, and raw JSON.
 
 # API response rendering
@@ -32,6 +32,10 @@ The GUI is organized into four tabs:
 `POST /rag/init` returns a JSON string, not an object. The HTTP client decodes it once into a Python string; the RAG initialization display uses `st.text`, not `st.json` (which treats strings as JSON source). Structured payloads still use `st.json`. API error payloads use the same string/structured distinction. The API shape and client decoding contract are unchanged.
 
 The initialization message acknowledges startup, not indexing completion. Check `GET /status/rag?process=<process>` for readiness; the sidebar API connection check only requests `/openapi` and does not establish RAG readiness. Local regression coverage: `.venv/bin/python -m pytest -q test/gui/test_rag_response_display.py` (mocked indexing/HTTP/Streamlit, no remote access).
+
+# Typed RAG answers
+
+The client sends `{scope}` or `{scope: documents, documentReferences: [...]}`; legacy document IDs, client chunk limits and JSON-string `info` are removed. The RAG tab accepts an exact-reference JSON array and displays typed answer/citation names/snippets as plain text with reference metadata. Repeated same-document passages stay separate. There is no original-document-opening UI or precise highlighting claim: even reference-bearing citations are displayed without invented links; unbound citations remain honestly non-openable. Citation association is not a grounding proof. Current source authorization still belongs to the trusted integration; local capability grants no permissions. Initialization JSON-string rendering via `show_api_response` is unchanged.
 
 # Runtime assumptions
 

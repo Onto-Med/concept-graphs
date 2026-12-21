@@ -20,7 +20,7 @@ def test_splitter_and_artifact_stats_bind_completion(tmp_path):
     directory.mkdir()
     for suffix in ("pickle", "spacy"):
         (directory / f"process_data.{suffix}").write_bytes(b"generated")
-    store = SimpleNamespace(completion_identity=lambda: "store")
+    store = SimpleNamespace(completion_identity=lambda: "store", validate_contract=lambda: None)
     storage = SimpleNamespace(file_storage_dir=tmp_path)
     state = IndexState(storage, "process", store)
     state.write("complete", 91)

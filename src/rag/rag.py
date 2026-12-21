@@ -217,7 +217,7 @@ class RAG:
             )
             return True, _clean_answer(answer)
         except (LangChainException, RuntimeError, ValueError, TypeError) as e:
-            logging.warning("RAG invocation failed: %s", e)
+            logging.warning("RAG invocation failed; provider details omitted.")
             return False, e
 
 

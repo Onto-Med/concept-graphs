@@ -164,9 +164,12 @@ class ConceptGraphsClient:
         )
 
     def ask_rag(
-        self, process: str, question: str, doc_ids: list[str] | None = None, limit: int = 15
+        self, process: str, question: str, scope: str = "corpus",
+        document_references: list[dict[str, str]] | None = None,
     ) -> Any:
-        body = {"doc_ids": doc_ids or [], "limit": limit}
+        body = {"scope": scope}
+        if scope == "documents":
+            body["documentReferences"] = document_references
         return self._handle(
             requests.post(
                 self._url("/rag/question"),

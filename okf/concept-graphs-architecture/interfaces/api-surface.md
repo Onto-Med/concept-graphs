@@ -43,6 +43,12 @@ Route modules use `src/api/responses.py` for HTTP status enum values and service
 
 Each process returned by `GET /processes` or `GET /status?process=...` retains its existing `name` and `status` fields and includes top-level `input` from its validated durable `input.json`: `{kind: "server", dataSourceId, index}` or `{kind: "zip", uploadId}`. Missing or invalid bindings yield `input: null` without hiding status. These reads do not infer or persist bindings or verify downstream graph existence.
 
+# RAG question/status contract
+
+`GET /rag/question?process=...&q=...` uses corpus scope, without a body. POST requires modern `{scope: corpus|documents, documentReferences?: [...]}` with strict conditional validation and forbidden extras/legacy IDs/request limits. Documents references are exact `(dataSourceId, concrete index, documentId)` tuples, not display IDs or aliases; empty arrays are no sources, not unrestricted. Local body/reference/result bounds are 4 MiB/10000/15. Success is typed `answer`, `scope`, `retrievalOutcome` (`sources_found|no_sources`) and per-passage `citations`, never JSON-string `info`. Empty usable sources skip the LLM. Question errors are safe objects `{code,message}` with 400/404/409/413/500 statuses. `/rag/init` acknowledgments remain JSON strings.
+
+`/status/rag` always includes required boolean `supportsExactDocumentScope`, false for unknown processes. This attests local verified v2 format/settings/provenance/binding enforcement only, not current user authorization or end-to-end forwarding. The trusted backend must aggregate those separately. Readiness is revalidated before question prompting. Old/mixed indices require an operator-approved explicit RAG-only rebuild; no migration or count-only adoption. See [RAG package](/modules/rag.md) for official DSL source and version-specific interoperability limits.
+
 # OpenAPI
 
 The OpenAPI specification is kept at `api/concept-graphs-api.yml` and served through the static/docs routes. Tests include OpenAPI/Flask route parity checks.[^openapi]

@@ -111,14 +111,3 @@ def parse_rag_config_json(response_json) -> rag_config_json | None:
     except (AttributeError, TypeError, ValueError) as e:
         logging.error("Content json parsing error: '%s'", e)
         return None
-
-
-def get_doc_ids(response_json: dict):
-    try:
-        if intersection := {"doc_ids", "doc_id", "ids", "id"}.intersection(
-            k for k in response_json.keys()
-        ):
-            return response_json.get(list(intersection)[0])
-    except (AttributeError, TypeError) as e:
-        logging.warning("Couldn't get document ids from request json: '%s'", e)
-    return []

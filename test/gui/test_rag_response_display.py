@@ -100,3 +100,33 @@ def test_json_string_error_payload_is_displayed_as_text(monkeypatch):
     gui.show_error(APIError(400, "RAG config couldn't be parsed.", "RAG config couldn't be parsed."))
     text.assert_called_once_with("RAG config couldn't be parsed.")
     json_display.assert_not_called()
+
+
+def test_question_client_sends_explicit_scope_and_preserves_empty_allowlist(monkeypatch):
+    response = Mock(status_code=200, headers={"Content-Type": "application/json"})
+    response.json.return_value = {"answer": "No sources", "scope": "documents", "retrievalOutcome": "no_sources", "citations": []}
+    post = Mock(return_value=response)
+    monkeypatch.setattr("src.gui.api_client.requests.post", post)
+    client = ConceptGraphsClient("http://unused.invalid")
+    assert client.ask_rag("corpus", "question", "documents", []) == response.json.return_value
+    assert post.call_args.kwargs["json"] == {"scope": "documents", "documentReferences": []}
+    client.ask_rag("corpus", "question")
+    assert post.call_args.kwargs["json"] == {"scope": "corpus"}
+
+
+def test_typed_answer_and_snippets_are_plain_nonopenable(monkeypatch):
+    from unittest.mock import MagicMock
+    text, json_display, caption = Mock(), Mock(), Mock()
+    monkeypatch.setattr(gui.st, "text", text)
+    monkeypatch.setattr(gui.st, "json", json_display)
+    monkeypatch.setattr(gui.st, "caption", caption)
+    monkeypatch.setattr(gui.st, "markdown", Mock())
+    monkeypatch.setattr(gui.st, "expander", MagicMock())
+    ref = {"dataSourceId": "s", "index": "concrete", "documentId": "es-id"}
+    gui.show_rag_answer({"answer": "answer", "scope": "corpus", "retrievalOutcome": "sources_found", "citations": [
+        {"id": "passage-0", "reference": ref, "documentName": "<plain>", "snippet": "<snippet>"},
+        {"id": "passage-1", "snippet": "unbound"},
+    ]})
+    assert [call.args[0] for call in text.call_args_list] == ["answer", "<plain>", "<snippet>", "unbound"]
+    json_display.assert_called_once_with(ref)
+    assert caption.call_count == 2

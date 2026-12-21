@@ -10,6 +10,10 @@ class ChunkEmbeddingStore(metaclass=abc.ABCMeta):
         """Stable endpoint/index/settings identity for durable completion checks."""
         raise NotImplementedError
 
+    def validate_contract(self) -> None:
+        """Require selected/actual schema and exact-key prefilter support, or refuse."""
+        raise NotImplementedError
+
     def document_count(self) -> int:
         """Stored chunk document count, not the number of embedding vectors."""
         raise NotImplementedError

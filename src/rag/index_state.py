@@ -7,10 +7,13 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from src.api.services.input_binding import read_process_binding
+from src.rag.provenance import FORMAT
+
 
 SPLITTER_CONFIG = {
     "chunk_size": 400, "chunk_overlap": 100,
-    "doc_metadata_key": "doc_id", "keep_metadata": ["doc_id", "doc_name"],
+    "doc_metadata_key": "doc_id", "keep_metadata": ["doc_id", "doc_name", "reference", "upload_reference", "doc_index"],
 }
 
 
@@ -48,7 +51,7 @@ def write_marker(path: Path, state: str, identity=None, expected_count=None) -> 
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
             temporary = Path(out.name)
-            json.dump({"version": 1, "state": state, "identity": identity,
+            json.dump({"version": 2, "format": FORMAT, "state": state, "identity": identity,
                        "expected_count": expected_count}, out)
             out.flush()
             os.fsync(out.fileno())
@@ -71,12 +74,14 @@ class IndexState:
         self.expected_count = None
         self.storage, self.process, self.store = storage, process, store
         self.splitter = dict(SPLITTER_CONFIG if splitter is None else splitter)
+        binding_path = self.path.parent / "input.json"
+        self.binding = read_process_binding(storage.file_storage_dir, process) if binding_path.exists() else None
         artifacts = []
         for suffix in ("pickle", "spacy"):
             path = self.path.parent / f"{process}_data.{suffix}"
             stat = path.stat()  # No artifact deserialization or content read.
             artifacts.append([suffix, stat.st_size, stat.st_mtime_ns])
-        self.identity = _digest([store.completion_identity(), artifacts, self.splitter])
+        self.identity = _digest([FORMAT, store.completion_identity(), artifacts, self.splitter, self.binding])
 
     def write(self, state: str, expected_count=None) -> None:
         write_marker(self.path, state, self.identity, expected_count)
@@ -84,12 +89,14 @@ class IndexState:
 
     def matches_complete(self, count: int) -> bool:
         try:
+            self.store.validate_contract()
             if self.path.stat().st_size > 4096:
                 return False
             marker = json.loads(self.path.read_text(encoding="utf-8"))
             expected = marker.get("expected_count")
             return (
-                marker.get("version") == 1 and marker.get("state") == "complete"
+                marker.get("version") == 2 and marker.get("format") == FORMAT
+                and marker.get("state") == "complete"
                 and marker.get("identity") == self.identity
                 and type(expected) is int and expected > 0 and type(count) is int and expected == count
             )

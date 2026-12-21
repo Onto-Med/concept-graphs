@@ -13,6 +13,7 @@ from src.api.context import ActiveRAG
 from src.api.routes.status import create_status_blueprint
 from src.api.services import rag_vectorstore as service
 from src.rag.embedding_stores.marqo import MarqoChunkEmbeddingStore
+from src.rag.provenance import flatten
 
 
 class FakeSplitter:
@@ -20,7 +21,7 @@ class FakeSplitter:
         pass
 
     def split_preprocessed_sentences(self, documents, **kwargs):
-        return [(["private document"], {"doc_id": "private-id"})]
+        return [(["private document"], {"doc_id": "private-id", "doc_index": 0})]
 
 
 @pytest.mark.parametrize("outcome", [
@@ -32,6 +33,7 @@ def test_fill_bulk_outcomes_update_status_without_leaking(monkeypatch, tmp_path,
     store._index_name = "basic_nlp_rag"
     store._client = Mock()
     store.completion_identity = Mock(return_value="public-store-identity")
+    store.validate_contract = Mock()
     artifact_dir = tmp_path / "basic_nlp"
     artifact_dir.mkdir()
     for suffix in ("pickle", "spacy"):
@@ -98,7 +100,7 @@ def test_fill_bulk_outcomes_update_status_without_leaking(monkeypatch, tmp_path,
             SimpleNamespace(active_objects={}),
         )
     sdk_index.add_documents.assert_called_once_with(
-        documents=[{"text": "private document", "chunk_index": 0, "doc_id": "private-id"}],
+        documents=[{"text": "private document", "chunk_index": 0, "doc_id": "private-id", **flatten({"doc_index": 0}, None)}],
         client_batch_size=64,
     )
     assert result is (outcome == "success")
@@ -128,7 +130,7 @@ def test_fill_bulk_outcomes_update_status_without_leaking(monkeypatch, tmp_path,
     assert ("Finished RAG indexing" in caplog.text) is (outcome == "success")
 
     app = Flask(__name__)
-    app.register_blueprint(create_status_blueprint(app, rag))
+    app.register_blueprint(create_status_blueprint(app, rag, SimpleNamespace(file_storage_dir=str(tmp_path))))
     response = app.test_client().get("/status/rag?process=basic_nlp")
     assert response.status_code == 200
     assert response.json["active"] is (outcome == "success")

@@ -12,6 +12,13 @@ from src.pipeline.status import StepsName
 from src.rag.embedding_stores.base import ChunkEmbeddingStore
 from src.rag.embedding_stores.marqo import ChunkIndexingError
 from src.rag.index_state import IndexState, marker_path, write_marker
+from src.rag.provenance import (
+    PROVENANCE_FIELDS,
+    ProvenanceError,
+    flatten,
+    grouping_identity,
+    validate_index_settings,
+)
 from src.rag.text_splitters import PreprocessedSpacyTextSplitter
 
 
@@ -63,9 +70,13 @@ def initialize_chunk_vectorstore(
                     "features": ["filter"],
                 },
                 {"name": "text", "type": "text", "features": ["lexical_search"]},
+                *[{"name": key, "type": "text", "features": ["filter"]}
+                  for key in PROVENANCE_FIELDS],
             ],
             "tensorFields": ["text"],
         }
+    # Defaults include the flat exact-provenance schema; custom settings are never rewritten.
+    validate_index_settings(config["index_settings"])
     index_name = f"{process_name}_rag"
     url = config.pop("url", "http://localhost")
     port = config.pop("port", 8882)
@@ -100,6 +111,8 @@ def initialize_chunk_vectorstore(
 
 
 def _failure_detail(exc: Exception) -> str:
+    if isinstance(exc, ProvenanceError):
+        return "RAG provenance/index contract incompatible; complete valid retained references and compatible settings are required."
     if isinstance(exc, ChunkIndexingError):
         return str(exc)
     exception_class = type(exc).__name__
@@ -139,6 +152,7 @@ def fill_chunk_vectorstore(process: str, rag, storage, pipeline, **kwargs) -> bo
             active.vectorstore.reset_index()
             state = IndexState(storage, process, active.vectorstore, kwargs.get("splitter"))
             state.write("incomplete")
+        active.vectorstore.validate_contract()
         if active.vectorstore.document_count() != 0:
             raise ChunkIndexingError("Nonempty unverified RAG index; an explicit force rebuild decision is required.")
         if getattr(active.vectorstore, "confirms_chunk_acceptance", False) is not True:
@@ -181,7 +195,7 @@ def _fill_chunk_vectorstore(process: str, rag, storage, pipeline, state: IndexSt
             "doc_metadata_key", "doc_id"
         ),
         "keep_metadata": kwargs.get("splitter", {}).pop(
-            "keep_metadata", ["doc_id", "doc_name"]
+            "keep_metadata", ["doc_id", "doc_name", "reference", "upload_reference", "doc_index"]
         ),
     }
     _splitter_options = {
@@ -231,7 +245,8 @@ def _fill_chunk_vectorstore(process: str, rag, storage, pipeline, state: IndexSt
         try:
             documents = list(
                 splitter.split_preprocessed_sentences(
-                    data_obj.processed_docs, **_split_options
+                    data_obj.processed_docs, **_split_options,
+                    grouping_identity=lambda doc: grouping_identity(doc, state.binding),
                 )
             )
         except (AttributeError, TypeError, ValueError) as exc:
@@ -253,6 +268,8 @@ def _fill_chunk_vectorstore(process: str, rag, storage, pipeline, state: IndexSt
                 for key in _split_options.get("keep_metadata", [])
                 if key in metadata
             }
+            # Validate again at serialization; malformed provenance is never missing provenance.
+            provenance = flatten(metadata, state.binding)
             chunk_offsets = metadata.get("chunk_offsets", [])
             for chunk_index, chunk in enumerate(chunk_group):
                 chunk_start, chunk_end = (
@@ -269,7 +286,8 @@ def _fill_chunk_vectorstore(process: str, rag, storage, pipeline, state: IndexSt
                     dict(
                         {_field: chunk},
                         **chunk_metadata,
-                        **kept_metadata,
+                        **{k: v for k, v in kept_metadata.items() if k in {"doc_id", "doc_name"} and v is not None},
+                        **provenance,
                     )
                 )
         logging.info(
@@ -302,6 +320,7 @@ def _fill_chunk_vectorstore(process: str, rag, storage, pipeline, state: IndexSt
                     f"does not match expected chunk count={len(chunks)}; "
                     "ingestion is incomplete or not yet visible. No automatic retry performed."
                 )
+            _rag.vectorstore.validate_contract()
             if not state.unchanged():
                 raise ChunkIndexingError("RAG DATA artifacts or store settings changed during indexing; completion refused.")
             state.write("complete", len(chunks))

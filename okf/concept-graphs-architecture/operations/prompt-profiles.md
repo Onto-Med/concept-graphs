@@ -30,6 +30,10 @@ conf/rag/localization/<profile>.yml
 
 `src/rag/prompts.py` resolves profiles by normalized language/profile name, falling back to built-in English/German templates. Profiles contain a `template` and `input_variables`; request config can still use the older inline `templates`/`input_variables` shape or a direct `template` override.[^rag-prompts]
 
+## RAG passage associations
+
+Exact-provenance answers use `RAG.documents_from(..., concat_by=None)` so each retrieved passage retains its own metadata and prompt key `[0]`, `[1]`, including multiple passages from the same document. The existing localized `Source`/`Quelle` formatting and `summaries`/`question` variables, profile selection and templates are unchanged. Typed citations come from validated retrieved metadata, never LLM-generated identity. A literal marker is included only when its known prompt association appears in the answer; this is not semantic grounding proof. Empty allowlists/no usable passages return existing localized deterministic no-source text without constructing/invoking provider context. Prompt/provider failures are safe non-2xx errors, not normal answers.
+
 # Query-expansion domain prompt profiles
 
 Query-expansion prompt profiles and semantic ontologies live in:

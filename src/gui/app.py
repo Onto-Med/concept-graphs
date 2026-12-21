@@ -387,6 +387,20 @@ def graphs_tab(process: str) -> None:
             st.json(payload)
 
 
+def show_rag_answer(result: dict) -> None:
+    st.markdown("#### Answer")
+    st.text(result["answer"])
+    for citation in result["citations"]:
+        with st.expander(citation["id"]):
+            if citation.get("documentName"):
+                st.text(citation["documentName"])
+            st.text(citation.get("snippet", ""))
+            reference = citation.get("reference") or citation.get("uploadReference")
+            if reference:
+                st.json(reference)
+            st.caption("Retrieved passage, not a grounding proof. Original-document opening is unavailable in this GUI.")
+
+
 def rag_tab(process: str, language: str) -> None:
     st.subheader("RAG")
     default = {
@@ -409,18 +423,20 @@ def rag_tab(process: str, language: str) -> None:
         except Exception as exc:
             show_error(exc)
     question = st.text_area("Question")
-    doc_ids = st.text_input("Optional document IDs, comma-separated")
-    limit = st.number_input("Chunk limit", min_value=1, max_value=100, value=15)
+    scope = st.selectbox("Retrieval scope", ["corpus", "documents"])
+    references = None
+    if scope == "documents":
+        references = json_editor("Exact document references (JSON array; [] means no sources)", [], key="rag_references", height=150)
+        st.caption("Requires compatible exact-scope status. Source access must be enforced by the trusted integration.")
     if st.button("Ask RAG", type="primary") and question.strip():
         try:
-            ids = [item.strip() for item in doc_ids.split(",") if item.strip()]
-            result = get_client().ask_rag(process, question.strip(), ids, int(limit))
-            st.markdown("#### Answer")
-            st.write(result.get("answer", result))
-            info = result.get("info")
-            if info:
-                with st.expander("Sources"):
-                    st.json(json.loads(info) if isinstance(info, str) else info)
+            if scope == "documents":
+                status = get_client().artifact("/status/rag", process)
+                if not status.get("active") or not status.get("supportsExactDocumentScope"):
+                    st.warning("Exact document scope is unavailable; no corpus fallback was submitted.")
+                    return
+            result = get_client().ask_rag(process, question.strip(), scope, references)
+            show_rag_answer(result)
         except Exception as exc:
             show_error(exc)
 

@@ -3,12 +3,15 @@
 import json
 import logging
 from operator import itemgetter
+from pathlib import Path
 from threading import RLock
 
 from flask import Blueprint, jsonify, request
+from pydantic import ValidationError
+from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
 from src.api.context import ActiveRAG
-from src.api.request_parsing import get_doc_ids, parse_rag_config_json
+from src.api.request_parsing import parse_rag_config_json
 from src.api.responses import HTTPResponses
 from src.api.services.rag_vectorstore import (
     _failure_detail,
@@ -22,6 +25,16 @@ from src.common.parsing import (
 from src.common.threads import StoppableThread
 from src.rag.index_state import IndexState, marker_path, write_marker
 from src.rag.marqo_rag_utils import extract_text_from_highlights
+from src.rag.provenance import (
+    MAX_BODY_BYTES,
+    RETRIEVAL_LIMIT,
+    ProvenanceError,
+    QuestionScope,
+    check_binding,
+    identity,
+    passage_source,
+    source_key,
+)
 from src.rag.rag import RAG, no_source_answer
 
 
@@ -121,7 +134,8 @@ def create_rag_blueprint(rag, processes, storage, pipeline):
                         except OSError:
                             pass  # No reset/upsert precedes a successful incomplete write.
                     logging.error("%s", error)
-                    return jsonify(error), int(HTTPResponses.INTERNAL_SERVER_ERROR)
+                    code = HTTPResponses.CONFLICT if isinstance(exc, ProvenanceError) else HTTPResponses.INTERNAL_SERVER_ERROR
+                    return jsonify(error), int(code)
             return jsonify(
                 f"Wrong content type '{request.headers.get('Content-Type')}'; need 'application/json'"
             ), int(HTTPResponses.BAD_REQUEST)
@@ -131,76 +145,137 @@ def create_rag_blueprint(rag, processes, storage, pipeline):
 
     @blueprint.route("/rag/question", methods=["GET", "POST"])
     def rag_question():
-        doc_ids = []
-        doc_part_limit = 15
-        if (
-            request.method == "POST"
-            and request.headers.get("Content-Type") == "application/json"
-            and request.json is not None
-        ):
-            doc_ids = get_doc_ids(request.json)
-            doc_part_limit = request.json.get("limit", 15)
-        if request.method in ["GET", "POST"]:
-            process = string_conformity(request.args.get("process", "default"))
-            active_rag = rag.active_by_process.get(process)
-            if active_rag is None or not active_rag.ready:
-                return jsonify(
-                    "No active and ready rag component found for this process."
-                    " You need to initialize it first and wait for it to be ready."
-                ), int(HTTPResponses.NOT_FOUND)
-            question = request.args.get("q", request.args.get("question", False))
-            language = active_rag.rag.language
-            if not question:
-                return jsonify("No question supplied."), int(HTTPResponses.BAD_REQUEST)
+        def error(code, message):
+            return jsonify(code=code, message=message), code
 
-            chunks = active_rag.vectorstore.get_chunks(
-                question,
-                filter_by={"doc_id": doc_ids} if len(doc_ids) > 0 else None,
-                limit=doc_part_limit,
+        # No body, query or content-type ambiguity may broaden a requested scope.
+        if any(key not in {"process", "q", "question"} or len(request.args.getlist(key)) != 1
+               for key in request.args):
+            return error(400, "Unsupported or repeated question query parameter.")
+        if "q" in request.args and "question" in request.args:
+            return error(400, "Conflicting question parameters.")
+        question = request.args.get("q", request.args.get("question", ""))
+        if not question.strip():
+            return error(400, "A nonblank question is required.")
+        # Read at most the local bound plus one byte, also for unknown-length bodies.
+        if request.content_length is not None and request.content_length > MAX_BODY_BYTES:
+            return error(413, "Question payload exceeds the local size limit.")
+        try:
+            body = request.stream.read(MAX_BODY_BYTES + 1)
+        except RequestEntityTooLarge:
+            return error(413, "Question payload exceeds the local size limit.")
+        except BadRequest:
+            return error(400, "Invalid question payload.")
+        if len(body) > MAX_BODY_BYTES:
+            return error(413, "Question payload exceeds the local size limit.")
+        try:
+            if request.method == "GET":
+                if body or request.content_type is not None:
+                    return error(400, "GET question does not accept a body or content type.")
+                scope = QuestionScope(scope="corpus")
+            else:
+                if not request.is_json or not body:
+                    return error(400, "POST question requires a JSON scope object.")
+
+                def unique_object(pairs):
+                    value = {}
+                    for key, item in pairs:
+                        if key in value:
+                            raise ValueError("Duplicate JSON property")
+                        value[key] = item
+                    return value
+
+                scope = QuestionScope.model_validate(json.loads(body, object_pairs_hook=unique_object))
+        except (ValidationError, ValueError, BadRequest, RecursionError):
+            return error(400, "Invalid question scope, references or unsupported fields.")
+        process = string_conformity(request.args.get("process", "default"))
+        active = rag.active_by_process.get(process)
+        if active is None:
+            exists = (Path(storage.file_storage_dir) / process).is_dir()
+            return error(409 if exists else 404, "RAG process is not initialized." if exists else "RAG process not found.")
+        if not active.ready:
+            return error(409, "RAG process is not ready; initialize a compatible verified index.")
+        try:
+            state = IndexState(storage, process, active.vectorstore)
+            if not state.matches_complete(active.vectorstore.document_count()):
+                raise ProvenanceError("RAG completion evidence is incompatible; explicit rebuild may be required")
+            allowlist = None
+            if scope.scope == "documents":
+                allowlist = {identity(ref.model_dump()) for ref in scope.documentReferences}
+                if allowlist:
+                    if state.binding is None or state.binding["kind"] != "server":
+                        raise ProvenanceError("Document references require a persisted server input binding")
+                    for source in allowlist:
+                        check_binding(source, state.binding)
+            language = active.rag.language
+
+            def no_sources():
+                return jsonify(answer=no_source_answer(language), scope=scope.scope,
+                               retrievalOutcome="no_sources", citations=[]), 200
+
+            if allowlist == set():
+                return no_sources()
+            chunks = active.vectorstore.get_chunks(
+                question, filter_by=None if allowlist is None else {"sourcekey": sorted(source_key(s) for s in allowlist)},
+                limit=RETRIEVAL_LIMIT,
             )
+            if not isinstance(chunks, list) or len(chunks) > RETRIEVAL_LIMIT:
+                raise ProvenanceError("Invalid bounded passage response")
+            for chunk in chunks:
+                if not isinstance(chunk, dict) or type(chunk.get("text")) is not str:
+                    raise ProvenanceError("Invalid indexed passage")
+                passage_source(chunk, state.binding, allowlist)
+                highlights = chunk.get("_highlights")
+                if highlights is not None and (not isinstance(highlights, list) or any(
+                    not isinstance(h, dict) or set(h) != {"text"} or type(h["text"]) is not str for h in highlights
+                )):
+                    raise ProvenanceError("Invalid passage highlights")
+                if "doc_name" in chunk and type(chunk["doc_name"]) is not str:
+                    raise ProvenanceError("Invalid passage name")
             if not chunks:
-                logging.warning(
-                    "RAG vector store returned no chunks for process '%s'.", process
-                )
-                return jsonify(
-                    answer=no_source_answer(language),
-                    info=json.dumps({}, ensure_ascii=False),
-                ), int(HTTPResponses.OK)
-
-            documents = list(
-                zip(
-                    *itemgetter(1, -1)(
-                        extract_text_from_highlights(
-                            chunks,
-                            token_limit=150,
-                            lang=language,
-                        )
-                    )
-                )
-            )
-            rag_documents = active_rag.rag.documents_from(documents, concat_by="doc_id")
-            if not rag_documents:
-                logging.warning(
-                    "RAG chunk extraction produced no source documents for process '%s'.",
-                    process,
-                )
-                return jsonify(
-                    answer=no_source_answer(language),
-                    info=json.dumps({}, ensure_ascii=False),
-                ), int(HTTPResponses.OK)
-
-            success, answer = active_rag.rag.build_and_invoke(
-                question, documents=rag_documents
-            )
-            reference = {k: v.metadata for k, v in rag_documents.items()}
-            if success:
-                return jsonify(
-                    answer=answer, info=json.dumps(reference, ensure_ascii=False)
-                ), int(HTTPResponses.OK)
-            logging.error("[RAG Question]: %s", answer)
-            return jsonify(error=answer), int(HTTPResponses.INTERNAL_SERVER_ERROR)
-        return jsonify(f"Method not supported: '{request.method}'."), int(
-            HTTPResponses.BAD_REQUEST
-        )
+                return no_sources()
+            texts, metadata = itemgetter(1, -1)(extract_text_from_highlights(chunks, token_limit=150, lang=language))
+            if len(texts) != len(metadata) or len(texts) != len(chunks):
+                raise ProvenanceError("Invalid extracted passage metadata")
+            documents = []
+            for text, meta in zip(texts, metadata):
+                passage_source(meta, state.binding, allowlist)
+                if not isinstance(text, str):
+                    raise ProvenanceError("Invalid extracted passage text")
+                if text.strip():
+                    documents.append((text, meta))
+            if not documents:
+                return no_sources()
+            rag_documents = active.rag.documents_from(documents, concat_by=None)
+            if len(rag_documents) != len(documents):
+                raise ProvenanceError("Passage associations were not preserved")
+            citations = []
+            for index, (marker, document) in enumerate(rag_documents.items()):
+                citation = {"id": f"passage-{index}", **passage_source(document.metadata, state.binding, allowlist),
+                            "snippet": documents[index][0]}
+                if "doc_name" in document.metadata:
+                    citation["documentName"] = document.metadata["doc_name"]
+                citations.append((marker, citation))
+            # Recheck source/settings/count immediately before constructing provider context.
+            if not state.unchanged() or not state.matches_complete(active.vectorstore.document_count()):
+                raise ProvenanceError("RAG state changed during retrieval")
+        except ProvenanceError:
+            return error(409, "RAG provenance, binding or index contract is incompatible.")
+        except Exception as exc:
+            logging.warning("RAG question preparation failed: %s", _failure_detail(exc))
+            return error(409, "RAG source/index verification or retrieval failed.")
+        try:
+            success, answer = active.rag.build_and_invoke(question, documents=rag_documents)
+            if not success or not isinstance(answer, str):
+                return error(500, "RAG answer provider failed.")
+        except Exception as exc:
+            logging.warning("RAG answer provider failed: %s", _failure_detail(exc))
+            return error(500, "RAG answer provider failed.")
+        result = []
+        for marker, citation in citations:
+            if isinstance(marker, str) and marker and marker in answer:
+                citation["marker"] = marker
+            result.append(citation)
+        return jsonify(answer=answer, scope=scope.scope, retrievalOutcome="sources_found", citations=result), 200
 
     return blueprint
