@@ -3,6 +3,17 @@ from typing import Any
 
 
 class ChunkEmbeddingStore(metaclass=abc.ABCMeta):
+    # Opt in only when add_chunks raises on every unconfirmed/failed bulk item.
+    confirms_chunk_acceptance = False
+
+    def completion_identity(self) -> str:
+        """Stable endpoint/index/settings identity for durable completion checks."""
+        raise NotImplementedError
+
+    def document_count(self) -> int:
+        """Stored chunk document count, not the number of embedding vectors."""
+        raise NotImplementedError
+
     @classmethod
     @abc.abstractmethod
     def from_config(

@@ -9,6 +9,7 @@ from flask import Flask
 
 from src.gui import app as gui
 from src.gui.api_client import APIError, ConceptGraphsClient
+from src.rag.index_state import IndexState
 
 
 @pytest.mark.parametrize(
@@ -26,23 +27,32 @@ from src.gui.api_client import APIError, ConceptGraphsClient
     ],
 )
 def test_init_json_string_is_decoded_once_and_displayed_as_text(
-    monkeypatch, filled, running, status, message
+    monkeypatch, tmp_path, filled, running, status, message
 ):
     import src.api.routes.rag as routes
 
     vectorstore = Mock()
     vectorstore.is_filled.return_value = filled
+    vectorstore.document_count.return_value = 1 if filled else 0
+    vectorstore.completion_identity.return_value = "generated-store"
+    storage = SimpleNamespace(file_storage_dir=tmp_path)
+    directory = tmp_path / "corpus"
+    directory.mkdir()
+    for suffix in ("pickle", "spacy"):
+        (directory / f"corpus_data.{suffix}").write_bytes(b"trusted generated fixture")
+    if filled:
+        IndexState(storage, "corpus", vectorstore).write("complete", 1)
     monkeypatch.setattr(routes, "initialize_chunk_vectorstore", Mock(return_value=vectorstore))
     monkeypatch.setattr(routes, "RAG", Mock())
     # Never start indexing, contact services, or sleep.
     thread = Mock()
     thread.return_value = False
+    thread.is_alive.return_value = running
     monkeypatch.setattr(routes, "StoppableThread", Mock(return_value=thread))
-    monkeypatch.setattr(routes, "sleep", Mock())
     processes = SimpleNamespace(threads={"rag_fill_vectorstore_corpus": thread} if running else {})
     app = Flask(__name__)
     app.register_blueprint(
-        routes.create_rag_blueprint(SimpleNamespace(active_by_process={}), processes, None, None)
+        routes.create_rag_blueprint(SimpleNamespace(active_by_process={}), processes, storage, None)
     )
     response = app.test_client().post("/rag/init?process=corpus", json={"language": "en"})
     assert response.status_code == status

@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 from main import create_app
 from src.api.context import ActiveRAG
+from src.rag.index_state import IndexState
 
 
 class FakeVectorStore:
@@ -13,6 +14,12 @@ class FakeVectorStore:
 
     def is_filled(self):
         return self.filled
+
+    def document_count(self):
+        return 1 if self.filled else 0
+
+    def completion_identity(self):
+        return f"generated-store-{self.process}"
 
     def get_chunks(self, question, filter_by=None, limit=10):
         self.chunk_requests.append(
@@ -59,7 +66,15 @@ class FakeRAGFactory:
 
 
 def _app(tmp_path):
-    return create_app(file_storage_dir=str(tmp_path), logging_setup_tuples=[])
+    app = create_app(file_storage_dir=str(tmp_path), logging_setup_tuples=[])
+    storage = app.extensions["concept_graphs_context"].storage
+    for process in ("corpus_a", "corpus_b"):
+        directory = tmp_path / process
+        directory.mkdir()
+        for suffix in ("pickle", "spacy"):
+            (directory / f"{process}_data.{suffix}").write_bytes(b"trusted generated fixture")
+        IndexState(storage, process, FakeVectorStore(process)).write("complete", 1)
+    return app
 
 
 def test_rag_init_keeps_active_rag_per_process(monkeypatch, tmp_path):
@@ -102,7 +117,7 @@ def test_rag_init_keeps_active_rag_per_process(monkeypatch, tmp_path):
         "error": None,
         "initializing": False,
         "name": "corpus_a",
-        "vectorstore_document_count": None,
+        "vectorstore_document_count": 1,
         "vectorstore_filled": True,
         "vectorstore_index": None,
     }
@@ -111,7 +126,7 @@ def test_rag_init_keeps_active_rag_per_process(monkeypatch, tmp_path):
         "error": None,
         "initializing": False,
         "name": "corpus_b",
-        "vectorstore_document_count": None,
+        "vectorstore_document_count": 1,
         "vectorstore_filled": True,
         "vectorstore_index": None,
     }

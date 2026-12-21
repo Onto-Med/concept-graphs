@@ -48,6 +48,6 @@ These classes back phrase embeddings, graph-cluster metadata, and document-addit
 # Related concepts
 
 * [Pipeline package](/modules/pipeline.md) uses storage during embedding, integration, and document add/delete.
-* [RAG package](/modules/rag.md) uses a separate chunk-level embedding-store abstraction. Its Marqo adapter validates bulk/item results before considering chunk submission successful; this does not change `src.storage.marqo` phrase/document operations. See the RAG module for sanitized errors and visibility/retry limitations.
+* [RAG package](/modules/rag.md) uses a separate chunk-level embedding-store abstraction. Its Marqo adapter validates bulk/item results before considering chunk submission successful; this does not change `src.storage.marqo` phrase/document operations. See the RAG module for sanitized exception-class/stage diagnostics, the SDK's unset transport-timeout default, and durable completion/retry semantics. Chunk stores now need exact document counts, an endpoint/index/settings identity, and an explicit per-item acceptance guarantee; a nonempty index alone is not reusable evidence.
 
 [^integration]: ConceptGraphIntegrationFactory

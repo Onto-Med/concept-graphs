@@ -4,6 +4,7 @@ from typing import Any
 from marqo import Client
 
 from src.rag.embedding_stores.base import ChunkEmbeddingStore
+from src.rag.index_state import store_identity
 from src.rag.marqo_rag_utils import ResultsFields
 
 
@@ -74,6 +75,8 @@ def _validate_add_documents_result(result: Any, expected_count: int) -> None:
 
 
 class MarqoChunkEmbeddingStore(ChunkEmbeddingStore):
+    confirms_chunk_acceptance = True
+
     def __init__(
         self,
         index_name: str,
@@ -81,13 +84,20 @@ class MarqoChunkEmbeddingStore(ChunkEmbeddingStore):
         port: int = 8882,
         config: dict[str, Any] | None = None,
     ):
-        self._client: Client | None = Client(url=f"{url}:{port}")
+        self._endpoint = f"{url}:{port}"
+        self._client: Client | None = Client(url=self._endpoint)
         self._index_name: str = index_name
         self._config: dict = config if config is not None else {}
 
     @property
     def index_name(self) -> str:
         return self._index_name
+
+    def completion_identity(self) -> str:
+        return store_identity(
+            self._endpoint, self._index_name, self._config,
+            self._client.index(self._index_name).get_settings(),
+        )
 
     def document_count(self) -> int:
         return self._client.index(self._index_name).get_stats()["numberOfDocuments"]
@@ -129,7 +139,7 @@ class MarqoChunkEmbeddingStore(ChunkEmbeddingStore):
 
     def reset_index(self, with_settings: dict[str, Any] | None = None) -> None:
         _settings = (
-            self._client.get_index(self._index_name).get_settings()
+            (self._config or self._client.get_index(self._index_name).get_settings())
             if with_settings is None
             else with_settings
         )

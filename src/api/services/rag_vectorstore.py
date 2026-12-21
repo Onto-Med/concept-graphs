@@ -6,13 +6,12 @@ from inspect import getfullargspec
 from pydoc import locate
 from typing import cast
 
-from marqo.errors import MarqoError
-
 from src.common.parsing import string_conformity
 from src.pipeline.load_utils import FactoryLoader
 from src.pipeline.status import StepsName
 from src.rag.embedding_stores.base import ChunkEmbeddingStore
 from src.rag.embedding_stores.marqo import ChunkIndexingError
+from src.rag.index_state import IndexState, marker_path, write_marker
 from src.rag.text_splitters import PreprocessedSpacyTextSplitter
 
 
@@ -71,10 +70,8 @@ def initialize_chunk_vectorstore(
     url = config.pop("url", "http://localhost")
     port = config.pop("port", 8882)
     logging.info(
-        "[initialize_chunk_vectorstore] Initializing RAG vector store index='%s' url='%s' port=%s force_init=%s",
+        "[initialize_chunk_vectorstore] Initializing RAG vector store index='%s' force_init=%s",
         index_name,
-        url,
-        port,
         force_init,
     )
     chunk_store: ChunkEmbeddingStore = cast(
@@ -83,7 +80,8 @@ def initialize_chunk_vectorstore(
         index_name=index_name,
         url=url,
         port=port,
-        force_init=force_init,
+        # Reset only in the fill attempt, after durable invalidation.
+        force_init=False,
         **config,
     )
     try:
@@ -96,12 +94,76 @@ def initialize_chunk_vectorstore(
         logging.warning(
             "[initialize_chunk_vectorstore] Could not inspect RAG vector store index='%s': %s",
             index_name,
-            exc,
+            _failure_detail(exc),
         )
     return chunk_store
 
 
+def _failure_detail(exc: Exception) -> str:
+    if isinstance(exc, ChunkIndexingError):
+        return str(exc)
+    exception_class = type(exc).__name__
+    if not (exception_class.isascii() and exception_class.isidentifier() and len(exception_class) <= 80):
+        exception_class = "Exception"
+    detail = f"exception_class={exception_class}"
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
+        detail += f" status_code={int(status)}"
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code in {
+        "backend_timeout_error", "backend_communication_error", "invalid_argument",
+        "invalid_field_name", "index_not_found", "internal", "bad_request",
+        "response_not_in_json_format", "unhandled_error",
+    }:
+        detail += f" code={code}"
+    return detail + "; details omitted. Check Marqo error logs and index settings."
+
+
 def fill_chunk_vectorstore(process: str, rag, storage, pipeline, **kwargs) -> bool:
+    """One explicit fill attempt; durable failure survives late server writes/restarts."""
+    process = string_conformity(process)
+    active = rag.active_by_process.get(process)
+    if active is None or active.initializing:
+        return False
+    active.mark_not_ready()
+    active.initializing = True
+    state = None
+    stage = "preparation"
+    try:
+        state = IndexState(storage, process, active.vectorstore, kwargs.get("splitter"))
+        state.write("incomplete")  # Must succeed before reset or upsert.
+        if kwargs.pop("reset_index", False):
+            stage = "reset"
+            active.vectorstore.reset_index()
+            state = IndexState(storage, process, active.vectorstore, kwargs.get("splitter"))
+            state.write("incomplete")
+        if active.vectorstore.document_count() != 0:
+            raise ChunkIndexingError("Nonempty unverified RAG index; an explicit force rebuild decision is required.")
+        if getattr(active.vectorstore, "confirms_chunk_acceptance", False) is not True:
+            raise ChunkIndexingError("Chunk store cannot confirm per-item bulk acceptance; RAG remains unverified.")
+        active.initializing = False  # The worker below owns the running fill flag.
+        return _fill_chunk_vectorstore(process, rag, storage, pipeline, state=state, **kwargs)
+    except Exception as exc:
+        error = f"RAG indexing failed for process '{process}' during {stage}: {_failure_detail(exc)}"
+        logging.error("[fill_chunk_vectorstore] %s", error)
+        active.mark_not_ready(error)
+        return False
+    finally:
+        if not active.ready:
+            active.initializing = False
+            try:
+                if state is not None:
+                    state.write("failed", state.expected_count)
+                else:
+                    write_marker(marker_path(storage, process), "failed")
+            except OSError:
+                # No reset/upsert is allowed until the initial incomplete write succeeds.
+                logging.error("[fill_chunk_vectorstore] Could not persist failed RAG state; RAG remains not ready.")
+
+
+def _fill_chunk_vectorstore(process: str, rag, storage, pipeline, state: IndexState, **kwargs) -> bool:
     """
 
     :param process:
@@ -167,20 +229,13 @@ def fill_chunk_vectorstore(process: str, rag, storage, pipeline, **kwargs) -> bo
         splitter = _splitter_class(**_splitter_options)
 
         try:
-            _rag.vectorstore.reset_index()
-        except (MarqoError, RuntimeError, ValueError, TypeError) as e:
-            logging.warning(
-                "[fill_chunk_vectorstore] Could not reset vectorstore: %s", e
-            )
-
-        try:
             documents = list(
                 splitter.split_preprocessed_sentences(
                     data_obj.processed_docs, **_split_options
                 )
             )
         except (AttributeError, TypeError, ValueError) as exc:
-            error = f"Could not split processed documents for RAG process '{process}': {exc}"
+            error = f"Could not split processed documents for RAG process '{process}': {_failure_detail(exc)}"
             logging.error("[fill_chunk_vectorstore] %s", error)
             _rag.mark_not_ready(error)
             return False
@@ -222,33 +277,37 @@ def fill_chunk_vectorstore(process: str, rag, storage, pipeline, **kwargs) -> bo
             len(chunks),
             getattr(_rag.vectorstore, "index_name", f"{process}_rag"),
         )
+        state.expected_count = len(chunks)
         if not chunks:
             error = f"No RAG chunks were produced for process '{process}'."
             logging.error("[fill_chunk_vectorstore] %s", error)
             _rag.mark_not_ready(error)
             return False
 
+        state.write("incomplete", len(chunks))
+        stage = "submission"
         try:
             _rag.vectorstore.add_chunks(chunks)
+            stage = "verification"
             logging.info(
                 "[fill_chunk_vectorstore] Submitted %s chunks to RAG index '%s'.",
                 len(chunks),
                 getattr(_rag.vectorstore, "index_name", f"{process}_rag"),
             )
 
-            if not _rag.vectorstore.is_filled():
-                error = f"RAG vector store for process '{process}' is still empty after filling."
-                logging.error("[fill_chunk_vectorstore] %s", error)
-                _rag.mark_not_ready(error)
-                return False
-            document_count = getattr(_rag.vectorstore, "document_count", lambda: "unknown")()
+            document_count = _rag.vectorstore.document_count()
+            if type(document_count) is not int or document_count != len(chunks):
+                raise ChunkIndexingError(
+                    f"RAG document count={document_count if type(document_count) is int else 'invalid'} "
+                    f"does not match expected chunk count={len(chunks)}; "
+                    "ingestion is incomplete or not yet visible. No automatic retry performed."
+                )
+            if not state.unchanged():
+                raise ChunkIndexingError("RAG DATA artifacts or store settings changed during indexing; completion refused.")
+            state.write("complete", len(chunks))
         except Exception as exc:
             # SDK/server exception messages may contain documents, URLs or credentials.
-            detail = str(exc) if isinstance(exc, ChunkIndexingError) else (
-                "Chunk submission or verification raised an exception; "
-                "details omitted. Check Marqo error logs and index settings."
-            )
-            error = f"RAG indexing failed for process '{process}': {detail}"
+            error = f"RAG indexing failed for process '{process}' during {stage}: {_failure_detail(exc)}"
             logging.error("[fill_chunk_vectorstore] %s", error)
             _rag.mark_not_ready(error)
             return False
