@@ -1,5 +1,9 @@
 # Bundle Update Log
 
+## RAG balanced exact-key filter (unreleased)
+* **RAG**: Replace flat OR construction with balanced binary groups, retaining every validated/deduplicated source key in order and one bounded HYBRID search. At 10000 keys, OR depth is 14 rather than 9999; empty restrictions still skip retrieval. Bounds, ranking, postvalidation and no-fallback behavior are unchanged.
+* **Evidence/validation**: Public Marqo 2.24.4 preserves groups through DSL parsing/YQL serialization (links in the RAG module); cloud-image/live interoperability remains unverified. Focused offline validation: 116 passed, including generated structural/SDK regressions through 10000 keys and existing no-source/postvalidation/completion checks. This query-only correction changes no metadata/completion format and requires **no index rebuild or new initialization**. No API/model/index-setting/batch/timeout/runtime change.
+
 ## RAG bounded cause diagnostics (unreleased)
 * **API/RAG**: Extend existing sanitized diagnostics with deduplicated cause-type names and first valid numeric errno, bounded to seven exception objects and four argument links. No exception/argument strings, bodies, URLs, credentials, IDs or vectors are emitted. Controlled bulk/provenance messages and readiness/completion behavior are unchanged.
 * **Validation/operations**: Offline generated tests cover SDK/Requests/urllib3 transport wrappers, partial-index inactive status, errno filtering, cycles/long chains and non-evaluation of custom properties/stringification. No timeout/batch/retry/reset change or operational action; existing generic errors cannot reveal their old suppressed causes retrospectively. Deployment and any future initialization require separate operator decisions.

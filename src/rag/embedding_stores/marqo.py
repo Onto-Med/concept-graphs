@@ -10,6 +10,20 @@ from src.rag.marqo_rag_utils import ResultsFields
 from src.rag.provenance import MAX_REFERENCES, RETRIEVAL_LIMIT, validate_index_settings
 
 
+def _balanced_sourcekey_filter(keys: list[str]) -> str:
+    """Group validated, unique keys into a binary OR tree of logarithmic depth."""
+    if not keys:
+        raise ValueError("An exact source filter requires at least one key")
+
+    def group(start: int, end: int) -> str:
+        if end - start == 1:
+            return f"sourcekey:{keys[start]}"
+        middle = (start + end) // 2
+        return f"({group(start, middle)} OR {group(middle, end)})"
+
+    return group(0, len(keys))
+
+
 class ChunkIndexingError(RuntimeError):
     """Indexing failed or its bulk response did not confirm every chunk."""
 
@@ -190,7 +204,9 @@ class MarqoChunkEmbeddingStore(ChunkEmbeddingStore):
             # Official Marqo DSL: field:value equality, uppercase OR, grouped clauses.
             # https://docs.marqo.ai/other-resources/guides/filter-dsl/
             # Current docs, not a version-specific/live 2.24.4 interoperability proof.
-            expression = "(" + " OR ".join(f"sourcekey:{key}" for key in dict.fromkeys(keys)) + ")"
+            # Marqo preserves these binary groups when serializing Vespa YQL.
+            # A flat OR becomes a linear-depth tree and can overflow the YQL parser.
+            expression = _balanced_sourcekey_filter(list(dict.fromkeys(keys)))
             if len(expression.encode()) > 1024 * 1024:
                 raise ValueError("Exact source filter exceeds local size limit")
             search_kwargs["filter_string"] = expression
