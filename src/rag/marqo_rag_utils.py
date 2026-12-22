@@ -39,7 +39,7 @@ def find_highlight_index_in_text(text, highlight):
     """
     return start and end character indices for the sub-string (highlight)
     """
-    if highlight not in text:
+    if not highlight or highlight not in text:
         return None
 
     # returns left right
@@ -58,24 +58,17 @@ def truncate_text(text, token_limit, highlight=None, lang: str = "en"):
 
 def truncate_text_with_offsets(text, token_limit, highlight=None, lang: str = "en"):
     """Truncate text and return ``(snippet, start, end)`` within the input text."""
-    if highlight is None:
-        method: _method_literal = "start"
-        center_ind = 0  # this will not be used for this start method
-    else:
-        # TODO the full context may ot get used if the highlight is not centered
-        # we would need to add the excess to the end/start
-
-        method: _method_literal = "offset"
-        # get indices of highlight
+    method: _method_literal = "start"
+    center_ind = 0
+    if highlight:
         inds = find_highlight_index_in_text(text, highlight)
         if inds is None:
             logging.warning(
-                "Could not find highlight index in text; using text value. Might exceed token limit."
+                "Highlight is not an exact text match; using a token-bounded prefix."
             )
-            return text, 0, len(text)
-        # get the center of the highlight in chars
-        center_ind = (max(inds) - min(inds)) // 2 + min(inds)
-        # now map this to tokens and get the left/right char indices to achieve token limit
+        else:
+            method = "offset"
+            center_ind = (inds[0] + inds[1]) // 2
 
     ind_left, ind_right = get_token_indices(
         text, token_limit, method=method, offset=center_ind, lang=lang
@@ -95,7 +88,16 @@ def get_token_indices(
     offset: int = None,
     lang: str = "en",
 ):
-    # leave it here instead of a paramter
+    """Return boundary pairs for an original-text slice within the token budget."""
+    if type(token_limit) is not int or token_limit <= 0:
+        raise ValueError("token_limit must be a positive integer")
+    if method not in ("start", "end", "center", "offset"):
+        raise ValueError("Invalid token-window method")
+    if method == "offset" and (type(offset) is not int or not 0 <= offset <= len(text)):
+        raise ValueError("Token-window offset must be within the text")
+    if not text:
+        return (0, 0), (0, 0)
+
     default_tokenizer = _default_tokenizers_by_lang.get(lang, "gpt2")
 
     if tokenizer is None:
@@ -106,52 +108,54 @@ def get_token_indices(
         else:
             tokenizer = _cached_tokenizers[lang][default_tokenizer]
 
-    tokenized_text = tokenizer(text, return_offsets_mapping=True)
-    token_ids = tokenized_text["input_ids"]
-    character_offsets = tokenized_text["offset_mapping"]
-    text_token_len = len(token_ids)
+    # Offset extraction only: no encoder/model is called here. Overflow windows
+    # retain the full passage's character coordinates without creating an
+    # overlong model-input encoding or discarding a highlight near its end.
+    window_limit = token_limit
+    model_limit = getattr(tokenizer, "model_max_length", None)
+    if type(model_limit) is int and model_limit > 0:
+        window_limit = min(window_limit, model_limit)
 
-    # need to get the offset from the start to hit the full size
-    delta = text_token_len - token_limit
+    def offsets(value):
+        encoded = tokenizer(
+            value, return_offsets_mapping=True, add_special_tokens=False,
+            truncation=True, max_length=window_limit,
+            return_overflowing_tokens=True, padding=False,
+        )
+        return [span for window in encoded["offset_mapping"] for span in window]
 
-    # nothing to do if it fits already
-    if delta <= 0:
-        return [character_offsets[0], character_offsets[-1]]
+    character_offsets = offsets(text)
+    text_token_len = len(character_offsets)
+    if text_token_len <= token_limit:
+        return (0, 0), (len(text), len(text))
 
-    # convert offset into token space
-    character_offset_tuple = _find_end_character_mapping(character_offsets, offset)
-    token_offset = character_offsets.index(character_offset_tuple[0])
+    center_token = text_token_len // 2
+    if method == "offset":
+        # A character offset can be whitespace between tokens: choose the next
+        # token, or the final token at the right boundary, rather than inventing
+        # a highlight match or indexing an empty mapping.
+        center_token = next(
+            (i for i, (_, end) in enumerate(character_offsets) if end > offset),
+            text_token_len - 1,
+        )
 
-    is_odd_offset = 1
-    if token_limit % 2 == 1:
-        is_odd_offset = 0
+    for width in range(token_limit, 0, -1):
+        if method == "start":
+            left = 0
+        elif method == "end":
+            left = text_token_len - width
+        else:
+            left = max(0, min(center_token - width // 2, text_token_len - width))
+        start = character_offsets[left][0]
+        end = character_offsets[left + width - 1][1]
+        # Unicode byte-level tokens can share a character span. Re-tokenize the
+        # exact original substring so including a whole code point cannot make
+        # the returned snippet exceed the budget; shrink if necessary.
+        if len(offsets(text[start:end])) <= token_limit:
+            return (start, start), (end, end)
 
-    if method == "start":
-        ind_start = character_offsets[0]
-        ind_end = character_offsets[token_limit - 1]
-
-    elif method == "end":
-        ind_start = character_offsets[delta]
-        ind_end = character_offsets[-1]
-
-    elif method == "center":
-        center_token = text_token_len // 2
-        left_ind = max(center_token - token_limit // 2, 0)
-        right_ind = min(center_token + token_limit // 2, text_token_len)
-        ind_start = character_offsets[left_ind]
-        ind_end = character_offsets[right_ind - is_odd_offset]
-
-    elif method == "offset":
-        center_token = token_offset
-        left_ind = max(center_token - token_limit // 2, 0)
-        right_ind = min(center_token + token_limit // 2, text_token_len)
-        ind_start = character_offsets[left_ind]
-        ind_end = character_offsets[right_ind - is_odd_offset]
-
-    else:
-        raise RuntimeError("incorrect method specified")
-
-    return ind_start, ind_end
+    # A single character may itself require more tokens than the budget.
+    return (start, start), (start, start)
 
 
 def extract_text_from_highlights(
@@ -167,7 +171,7 @@ def extract_text_from_highlights(
             highlight_text = list(highlight_list[0].values())[0]
         else:
             logging.warning(
-                "RAG vector-store hit at index %s did not contain highlights; using full text field.",
+                "RAG vector-store hit at index %s did not contain highlights; using text-field fallback (bounded when truncating).",
                 ind,
             )
             highlight_key = "text" if "text" in hit else None
