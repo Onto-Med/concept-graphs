@@ -86,6 +86,10 @@ Tokenization uses explicit bounded overflow windows (no special tokens), retaini
 
 `src/rag/prompts.py` resolves prompt profiles from `conf/rag/localization/<profile>.yml`, falling back to built-in English/German prompts. The request `prompt_template` can select a `profile`, provide a direct `template`, or use the older inline `templates`/`input_variables` shape. See [Prompt profiles](/operations/prompt-profiles.md).
 
+# Retrieval quality roadmap
+
+The [RAG retrieval quality improvement plan](../operations/rag-retrieval-improvements.md) separates current behavior from unmeasured quality hypotheses. Splitter-option forwarding is now fixed: inherited constructor options are passed through and validated, with fallback `chunk_size=400`, `chunk_overlap=100` when no splitter configuration is supplied. Existing verified indices/completion evidence remain unchanged; applying these sizes to existing data requires a separately approved manual RAG-only rebuild. Baseline evaluation, context selection, further chunking evaluation, retrieval/reranking tuning and query rewriting remain proposals, not implemented behavior.
+
 # Extension points
 
 * `src/rag/chatters/base.py` defines the chatter abstraction.

@@ -13,6 +13,7 @@ from src.api.routes import rag as routes
 from src.api.routes.status import create_status_blueprint
 from src.api.services import rag_vectorstore as service
 from src.rag.index_state import IndexState, marker_path, store_identity, write_marker
+from src.rag.text_splitters import PreprocessedSpacyTextSplitter
 
 
 class Store:
@@ -128,6 +129,39 @@ def test_fresh_completion_then_cold_restart_reuse(setup):
     assert status(s)["active"] is True
     for private in ("SECRET", "private", "user", "http", "document", "chatter", "api_key"):
         assert private not in s.path.read_text()
+
+
+@pytest.mark.parametrize("splitter_config,expected", [
+    (None, (400, 100, "doc_id", ["doc_id", "doc_name", "reference", "upload_reference", "doc_index"])),
+    ({"chunk_size": 80, "chunk_overlap": 12, "doc_metadata_key": "custom_doc_key",
+      "keep_metadata": ["doc_id", "doc_index"]}, (80, 12, "custom_doc_key", ["doc_id", "doc_index"])),
+])
+def test_fill_forwards_inherited_splitter_kwargs(setup, monkeypatch, splitter_config, expected):
+    s = setup
+    constructed = []
+    split_options = []
+
+    class InheritedSplitter(PreprocessedSpacyTextSplitter):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            constructed.append(self)
+
+        def split_preprocessed_sentences(self, documents, **kwargs):
+            split_options.append(kwargs)
+            return [(["generated passage"] * s.prepared.count, s.prepared.metadata)]
+
+    monkeypatch.setattr(service, "PreprocessedSpacyTextSplitter", InheritedSplitter)
+    s.rag.active_by_process["basic_nlp"] = ActiveRAG(rag=None, vectorstore=s.store, process="basic_nlp")
+    options = {} if splitter_config is None else {"splitter": dict(splitter_config)}
+    assert service.fill_chunk_vectorstore(
+        "basic_nlp", s.rag, s.storage, SimpleNamespace(active_objects={}), **options,
+    )
+    assert len(constructed) == len(split_options) == 1
+    assert (constructed[0]._chunk_size, constructed[0]._chunk_overlap) == expected[:2]
+    assert split_options[0]["doc_metadata_key"] == expected[2]
+    assert split_options[0]["keep_metadata"] == expected[3]
+    assert callable(split_options[0]["grouping_identity"])
+    s.store.reset.assert_not_called()
 
 
 @pytest.mark.parametrize("alive", [True, False])

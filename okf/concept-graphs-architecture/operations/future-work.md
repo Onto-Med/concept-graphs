@@ -45,6 +45,10 @@ Recommended direction:
 6. **Improve grounding sources.**
    Local file grounding is implemented. External terminology/ontology adapters, especially HTTP/API-backed sources, remain the most important grounding extension.
 
+# RAG retrieval quality
+
+See the [RAG retrieval quality improvement plan](rag-retrieval-improvements.md) for the reported keyword-dependence symptom, evaluation baseline, context-selection improvements, and retrieval/reranking proposals. Only the splitter-option forwarding fix is implemented; the broader improvements remain proposed work. Existing indices are unchanged; applying the corrected sizes to existing data requires an explicitly approved manual RAG-only rebuild.
+
 # Other recommended work
 
 * Continue optional Ruff expansion with bugbear/logging/simplification rules.

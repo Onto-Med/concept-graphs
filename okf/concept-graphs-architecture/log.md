@@ -1,5 +1,13 @@
 # Bundle Update Log
 
+## RAG inherited splitter-option forwarding (unreleased)
+* **Fix**: Pass splitter constructor options through instead of filtering inherited `**kwargs`; preserve metadata-option handling and let the constructor validate settings. New fills honor fallback `400/100` character size/overlap or explicit values. Broader retrieval-quality proposals remain unimplemented.
+* **Validation/boundary**: Three focused offline cases passed (default/explicit inherited options and cold reuse). Existing indices/completion evidence are unchanged; applying corrected sizes to existing data requires a separately approved manual RAG-only rebuild. No automatic invalidation/reset, runtime operation, version or API change.
+
+## RAG retrieval quality roadmap (documentation only)
+* **Plan**: Record the reported keyword-dependence symptom, current semantic/hybrid retrieval and excerpt limits, confirmed inherited splitter-option filtering issue, and proposed quality baseline/context/chunking/retrieval improvements. Separate source evidence from hypotheses and deployed-setting uncertainty.
+* **Scope**: Link the proposal from RAG and future-work notes; distinguish query-time changes from operator-approved RAG-only rebuilds and preserve exact provenance/scope invariants. No code, configuration, runtime, index or dependency changes.
+
 ## RAG bounded passage truncation (unreleased)
 * **RAG**: Remove the unmatched-highlight whole-passage bypass; missing/unmatched highlights use a token-bounded prefix, while exact matches retain original text/offsets in an edge-clamped window. Bounded tokenizer overflow encodings preserve long-passage offsets without overlong model-input encodings; no encoder is called. Recheck exact substring token counts for Unicode byte-token boundaries. Provenance, ranking, prompt keys and index formats remain unchanged.
 * **Validation/limits**: Focused offline checks: 268 passed (55 snippet-utility cases). Synthetic tokenizer fixtures cover found/missing highlights, 854-token passages, odd/even budgets, Unicode, whitespace, boundaries and offsets; no pretrained files or providers are accessed. The dependency-generated `resume_download` warning is documented, not suppressed or fixed by dependency changes. Local per-passage token limits are not whole-provider-prompt limits. No network, runtime/index operation, version change or frontend edit.

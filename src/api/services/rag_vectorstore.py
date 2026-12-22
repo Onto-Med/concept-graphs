@@ -2,7 +2,6 @@
 
 import logging
 import pathlib
-from inspect import getfullargspec
 from pydoc import locate
 from typing import cast
 
@@ -247,13 +246,9 @@ def _fill_chunk_vectorstore(process: str, rag, storage, pipeline, state: IndexSt
             "keep_metadata", ["doc_id", "doc_name", "reference", "upload_reference", "doc_index"]
         ),
     }
-    _splitter_options = {
-        k: v
-        for k, v in kwargs.pop(
-            "splitter", {"chunk_size": 400, "chunk_overlap": 100}
-        ).items()
-        if k in getfullargspec(_splitter_class).args
-    }
+    _splitter_options = dict(
+        kwargs.pop("splitter", {"chunk_size": 400, "chunk_overlap": 100})
+    )
     _rag = rag.active_by_process.get(process)
     if _rag is None:
         logging.error(
