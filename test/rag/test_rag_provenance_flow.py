@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 import spacy
 from flask import Flask
 from spacy.tokens import Doc
@@ -15,11 +16,13 @@ from src.core.data import factory
 from src.core.data.factory import DataProcessingFactory
 from src.pipeline.load_utils import FactoryLoader
 from src.pipeline.status import StepsName
+from src.rag.provenance import passage_source
 from src.rag.rag import RAG
 from src.rag.text_splitters import PreprocessedSpacyTextSplitter
 
 
-def test_generated_metadata_survives_persist_fill_retrieval_and_typed_answer(tmp_path, monkeypatch):
+@pytest.mark.parametrize("omit_inactive", [False, True])
+def test_generated_metadata_survives_persist_fill_retrieval_and_typed_answer(tmp_path, monkeypatch, omit_inactive):
     nlp = spacy.blank("en")
     nlp.tokenizer = lambda text: Doc(nlp.vocab, words=text.split(), spaces=[True, False],
                                     heads=[1, 1], deps=["compound", "ROOT"], pos=["NOUN", "NOUN"])
@@ -49,7 +52,17 @@ def test_generated_metadata_survives_persist_fill_retrieval_and_typed_answer(tmp
     store.document_count.side_effect = lambda: len(indexed)
     store.add_chunks.side_effect = lambda chunks: indexed.extend(dict(chunk) for chunk in chunks)
     store.confirms_chunk_acceptance = True
-    store.get_chunks.side_effect = lambda *args, **kwargs: [dict(chunk) for chunk in indexed]
+
+    def retrieved_chunks(*args, **kwargs):
+        hits = [dict(chunk) for chunk in indexed]
+        for hit in hits:
+            hit["_highlights"] = [{"text": hit["text"]}]
+            if omit_inactive:
+                del hit["uploadid"]
+                del hit["uploaddocumentid"]
+        return hits
+
+    store.get_chunks.side_effect = retrieved_chunks
     model = Mock()
     model.language = "en"
     model.get_rag_language.return_value = "en"
@@ -64,6 +77,18 @@ def test_generated_metadata_survives_persist_fill_retrieval_and_typed_answer(tmp
     assert all("reference" not in chunk for chunk in indexed)
     # Exercise the actual metadata-preserving extractor, bypass only tokenizer truncation.
     monkeypatch.setattr("src.rag.marqo_rag_utils.truncate_text_with_offsets", lambda text, *args: (text, 0, len(text)))
+    validation_stages = []
+
+    def validate_stage(metadata, binding, allowlist):
+        before = dict(metadata)
+        result = passage_source(metadata, binding, allowlist)
+        assert metadata == before
+        if omit_inactive:
+            assert "uploadid" not in metadata and "uploaddocumentid" not in metadata
+        validation_stages.append(result)
+        return result
+
+    monkeypatch.setattr(routes, "passage_source", validate_stage)
     app = Flask(__name__)
     app.register_blueprint(routes.create_rag_blueprint(rag, SimpleNamespace(threads={}), storage, None))
     response = app.test_client().post("/rag/question?process=process&q=question", json={"scope": "documents", "documentReferences": [reference]})
@@ -74,3 +99,7 @@ def test_generated_metadata_survives_persist_fill_retrieval_and_typed_answer(tmp
     assert list(documents) == ["[0]", "[1]"]
     assert documents["[0]"].page_content == "Source [0]: heart failure"
     assert documents["[1]"].page_content == "Source [1]: lung failure"
+    assert validation_stages == [{"reference": reference}] * 6  # Two hits at all three stages.
+    model.build_and_invoke.assert_called_once()
+    store.get_chunks.assert_called_once()
+    assert all(chunk["uploadid"] == chunk["uploaddocumentid"] == "" for chunk in indexed)

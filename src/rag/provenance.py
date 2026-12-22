@@ -120,9 +120,21 @@ def flatten(metadata, binding):
 
 def passage_source(metadata, binding, allowlist=None):
     """Validate every returned passage, including all redundant flat fields/key."""
+    kind = metadata.get("sourcekind")
+    inactive_fields = {
+        "server": ("uploadid", "uploaddocumentid"),
+        "upload": ("datasourceid", "sourceindex", "sourcedocumentid"),
+        "unbound": ("datasourceid", "sourceindex", "uploadid", "uploaddocumentid"),
+    }
+    if type(kind) is not str or kind not in inactive_fields:
+        raise ProvenanceError("Unknown indexed provenance kind")
+    # Marqo may omit empty strings. Restore only absent inactive placeholders,
+    # locally: active identity/key fields and explicitly supplied values stay strict.
+    metadata = dict(metadata)
+    for key in inactive_fields[kind]:
+        metadata.setdefault(key, "")
     if any(type(metadata.get(k)) is not str for k in PROVENANCE_FIELDS):
         raise ProvenanceError("Missing indexed provenance fields")
-    kind = metadata["sourcekind"]
     reference = upload = None
     if kind == "server":
         reference = dict(zip(("dataSourceId", "index", "documentId"),

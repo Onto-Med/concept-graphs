@@ -1,5 +1,9 @@
 # Bundle Update Log
 
+## RAG omitted inactive-field response compatibility (unreleased)
+* **RAG**: Live shape-only diagnostics confirmed server hits omit empty upload placeholders, causing the strict provenance validator to reject otherwise valid passages after successful search. Normalize only absent known-inactive variant fields in a local validation copy; active identity, stored source-key roundtrip, binding and allowlist checks remain strict. Explicit invalid/conflicting fields still fail; caller hits are unchanged.
+* **Validation/boundary**: Focused offline checks: 241 passed. Synthetic omission/security fixtures and generated typed-answer flow cover all three validation stages without real provider calls; balanced-filter, no-source and cold-completion reuse regressions remain passing. No API, query/ranking, indexing, metadata/completion-format, model, batch, timeout or runtime change; **no index rebuild required**. No additional live probes or private response artifacts were used for this implementation.
+
 ## RAG balanced exact-key filter (unreleased)
 * **RAG**: Replace flat OR construction with balanced binary groups, retaining every validated/deduplicated source key in order and one bounded HYBRID search. At 10000 keys, OR depth is 14 rather than 9999; empty restrictions still skip retrieval. Bounds, ranking, postvalidation and no-fallback behavior are unchanged.
 * **Evidence/validation**: Public Marqo 2.24.4 preserves groups through DSL parsing/YQL serialization (links in the RAG module); cloud-image/live interoperability remains unverified. Focused offline validation: 116 passed, including generated structural/SDK regressions through 10000 keys and existing no-source/postvalidation/completion checks. This query-only correction changes no metadata/completion format and requires **no index rebuild or new initialization**. No API/model/index-setting/batch/timeout/runtime change.
