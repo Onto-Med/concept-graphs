@@ -47,7 +47,7 @@ Recommended direction:
 
 # RAG retrieval quality
 
-See the [RAG retrieval quality improvement plan](rag-retrieval-improvements.md) for the reported keyword-dependence symptom, evaluation baseline, context-selection improvements, and retrieval/reranking proposals. Only the splitter-option forwarding fix is implemented; the broader improvements remain proposed work. Existing indices are unchanged; applying the corrected sizes to existing data requires an explicitly approved manual RAG-only rebuild.
+See the [RAG retrieval quality improvement plan](rag-retrieval-improvements.md) for the reported keyword-dependence symptom, evaluation baseline, context-selection improvements, retrieval/reranking proposals, and feasibility/prerequisites for concept-graph steering within the existing document scope. Only the splitter-option forwarding fix is implemented; the broader improvements remain proposed work. Existing indices are unchanged; applying the corrected sizes to existing data requires an explicitly approved manual RAG-only rebuild.
 
 # Other recommended work
 

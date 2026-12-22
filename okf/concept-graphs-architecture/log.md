@@ -1,5 +1,9 @@
 # Bundle Update Log
 
+## Concept-graph-guided RAG proposal (documentation only)
+* **Feasibility**: Existing phrase labels and similarity neighborhoods can supply bounded query/reranking hints, but the current RAG contract carries no graph selection. Record selection/exclusion forwarding, process/snapshot compatibility, exact-source joins and authoritative weight resolution as prerequisites; similarity paths are not factual relationships.
+* **Plan**: Add graph steering as an evaluated optional layer inside the unchanged exact document scope. Query-time hints need no inherent reindexing; graph-enriched chunk metadata and full GraphRAG remain separate decisions. No implementation, network, provider call or runtime/index operation.
+
 ## RAG inherited splitter-option forwarding (unreleased)
 * **Fix**: Pass splitter constructor options through instead of filtering inherited `**kwargs`; preserve metadata-option handling and let the constructor validate settings. New fills honor fallback `400/100` character size/overlap or explicit values. Broader retrieval-quality proposals remain unimplemented.
 * **Validation/boundary**: Three focused offline cases passed (default/explicit inherited options and cold reuse). Existing indices/completion evidence are unchanged; applying corrected sizes to existing data requires a separately approved manual RAG-only rebuild. No automatic invalidation/reset, runtime operation, version or API change.

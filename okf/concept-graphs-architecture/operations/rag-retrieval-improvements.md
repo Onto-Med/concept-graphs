@@ -2,7 +2,7 @@
 type: Operational Reference
 title: RAG retrieval quality improvement plan
 description: Proposed investigation and improvements for questions that appear to require matching keywords.
-tags: [operations, roadmap, rag, retrieval, evaluation]
+tags: [operations, roadmap, rag, retrieval, evaluation, graph-guidance]
 status: draft
 sources:
   - id: vectorstore-service
@@ -20,6 +20,12 @@ sources:
   - id: question-route
     resource: /src/api/routes/rag.py
     title: Restricted retrieval and answer preparation
+  - id: graph-creation
+    resource: /src/core/graph/creation.py
+    title: Phrase graph nodes and similarity edges
+  - id: graph-response
+    resource: /src/api/services/artifact_responses.py
+    title: Graph response data and adjacency weights
 ---
 
 # RAG retrieval quality improvement plan
@@ -82,6 +88,29 @@ Any rebuild needs separate operator approval; do not automatically reset a healt
 
 Weighting, query-only rewriting, context selection and reranking need no vector rebuild by themselves. Changing the embedding model, passage embedding prefix or stored chunk text requires a RAG rebuild. Query-prefix-only adjustments do not themselves alter stored vectors, but must be compatible with the model's passage encoding.
 
+## 5. Evaluate concept-graph steering within the document scope
+
+**Feasibility: supported by existing graph data, but not implemented in the RAG request path.** Start with graph-guided conventional RAG, not a full GraphRAG architecture.
+
+### Available signals and current gaps
+
+* CG graph nodes represent extracted/possibly merged phrases with labels and document provenance. Edges combine phrase-string and embedding similarity; weights and optional significance are exposed by graph responses. They express association, **not typed factual relationships or evidence of causality**. See [graph creation](../../../src/core/graph/creation.py) and [graph responses](../../../src/api/services/artifact_responses.py).
+* TOP already derives the document subselection from selected concepts and their associated phrases/documents. However, the RAG question carries only scope and exact document references: the graph selection itself does not reach CG's RAG preparation. The current strict request contract does not accept a graph-steering field.
+* Published TOP concepts may exclude phrases. Re-fetching an entire original CG graph would not necessarily reproduce the effective user selection. TOP's inspected Neo4j import retains neighbor relationships but not their numeric weights; do not assume weighted guidance is available there.
+* Graph numbers and phrase-node IDs are process/snapshot-local. Current graph responses have no generation token, and RAG completion does not bind the graph artifact. Some existing document-concept helpers use bare document IDs; they cannot establish exact source membership for this feature.
+
+### Small proposed approach
+
+1. Keep the frozen exact document allowlist as the hard retrieval boundary. The graph provides **soft steering**, never permission to add documents.
+2. Define a bounded selection descriptor and explicitly carry it through the API layers. Resolve the matching process, effective concept/phrase selection and exclusions, and compatible graph generation. Do not equate published TOP concept IDs with CG phrase-node IDs or trust arbitrary client labels as authoritative graph facts. This requires deliberate contract/forwarding work, not an unvalidated extra JSON field.
+3. Begin with selected concept labels and a small, relevant weighted neighborhood as query hints or candidate-reranking signals. Keep the original question primary and use it for answering; cap graph influence to avoid steering every question toward generic/high-degree concepts.
+4. Prefer terms with support in the allowed documents where exact provenance can establish that support. Do not join sources by bare ID, invent passage-to-node alignment, or assume phrase offsets locate text in reconstructed RAG chunks.
+5. Use graph hints only to choose or order document evidence. Graph labels, paths and summaries must not become factual evidence or document citations themselves. If compatible guidance cannot be resolved, omit the optional hints and retain ordinary retrieval within the same exact scope.
+
+Evaluate against hint-free retrieval on identical questions and document scopes. Measure paraphrase recall, retained supporting evidence, answer/citation correctness, drift toward unrelated graph neighbors, and latency/context cost. Include cases where the selected concept neighborhood is less specific than the question.
+
+Query-time hints, reranking and context selection do **not inherently require reindexing**. Persisting graph membership in chunk metadata or materially changing the chunk representation could require a RAG rebuild. Typed relation extraction, community summaries and graph-evidence answering would be separate architecture proposals.
+
 ## Non-negotiable invariants
 
 * Preserve exact datasource/concrete-index/document identity and passage-to-citation association.
@@ -92,4 +121,4 @@ Weighting, query-only rewriting, context selection and reranking need no vector 
 
 ## Suggested implementation order
 
-Splitter forwarding is fixed. Remaining proposed order: baseline → evidence-aware excerpt selection → evaluate corrected chunking with an approved manual RAG-only rebuild → retrieval/reranking tuning → optional query rewriting. The ordering is a starting hypothesis; baseline results should determine which step has the highest value.
+Splitter forwarding is fixed. Remaining proposed order: baseline → evidence-aware excerpt selection → evaluate corrected chunking with an approved manual RAG-only rebuild → retrieval/reranking tuning → optional query rewriting. Graph-guided steering is an additional bounded experiment after the baseline and context-selection work, not a prerequisite for the core fixes. The ordering is a starting hypothesis; baseline results should determine which step has the highest value.
